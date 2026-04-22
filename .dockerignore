@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+dist/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Scraping artifacts (not needed in container)
+data/captures/
+data/screenshots/
+data/csv-inspect/
+data/lethal-csv-full/
+
+# Git
+.git/
+.gitignore
+
+# Misc
+*.log
+*.tsbuildinfo

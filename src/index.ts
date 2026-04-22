@@ -1,0 +1,88 @@
+import express from 'express';
+import path from 'path';
+import { env } from '@config/env';
+import { logger } from '@config/logger';
+import { runMigrations } from '@config/migrate';
+import { closeDb } from '@config/database';
+import { closeBrowser } from '@scraper/browser';
+import { registerAllScrapers } from '@workers/register';
+import apiRouter from '@routes/index';
+
+const app = express();
+
+// CORS — allow all origins in dev
+app.use((_req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  next();
+});
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Health check
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, service: 'quest-datalens-backend', env: env.NODE_ENV });
+});
+
+// API routes
+app.use('/api', apiRouter);
+
+// Serve frontend static files — ../frontend works from both src/ (ts-node) and dist/ (compiled)
+const FRONTEND_DIR = path.resolve(__dirname, '../frontend');
+app.use(express.static(FRONTEND_DIR));
+
+// SPA fallback — serve index.html for non-API routes
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
+});
+
+// Global error handler
+app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  logger.error('Unhandled error', { message: err.message, stack: err.stack });
+  res.status(500).json({ ok: false, error: 'Internal server error' });
+});
+
+async function main() {
+  try {
+    // Run DB migrations on startup
+    runMigrations();
+
+    // Register all panel scrapers
+    registerAllScrapers();
+    logger.info('Panel scrapers registered');
+
+    const HOST = '0.0.0.0';
+    const server = app.listen(env.PORT, HOST, () => {
+      logger.info(`QuestDataLens backend listening on http://${HOST}:${env.PORT}`);
+      logger.info(`  GET  /health`);
+      logger.info(`  POST /api/auth/login`);
+      logger.info(`  GET  /api/auth/status`);
+      logger.info(`  GET  /api/products`);
+      logger.info(`  GET  /api/products/:id`);
+      logger.info(`  GET  /api/panels/:productId/all`);
+      logger.info(`  GET  /api/panels/:productId/:panel`);
+      logger.info(`  POST /api/scrape/run`);
+      logger.info(`  POST /api/scrape/backfill`);
+    });
+
+    // Graceful shutdown
+    const shutdown = async (signal: string) => {
+      logger.info(`${signal} received, shutting down...`);
+      server.close(async () => {
+        await closeBrowser();
+        closeDb();
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
+  } catch (err) {
+    logger.error('Startup failed', { error: String(err) });
+    process.exit(1);
+  }
+}
+
+main();

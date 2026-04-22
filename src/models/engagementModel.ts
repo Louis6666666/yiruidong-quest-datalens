@@ -1,0 +1,75 @@
+import { getDb } from '@config/database';
+import type { PanelEngagement, PanelEngagementInput } from '../types/panels';
+
+function serialize(input: Partial<PanelEngagementInput>): Record<string, any> {
+  return {
+    ...input,
+    ts_active_users: input.ts_active_users ? JSON.stringify(input.ts_active_users) : null,
+    ts_growth: input.ts_growth ? JSON.stringify(input.ts_growth) : null,
+    ts_time_spent: input.ts_time_spent ? JSON.stringify(input.ts_time_spent) : null,
+    retention_weekly_7d: input.retention_weekly_7d ? JSON.stringify(input.retention_weekly_7d) : null,
+    retention_weekly_30d: input.retention_weekly_30d ? JSON.stringify(input.retention_weekly_30d) : null,
+    retention_monthly_7d: input.retention_monthly_7d ? JSON.stringify(input.retention_monthly_7d) : null,
+    retention_monthly_30d: input.retention_monthly_30d ? JSON.stringify(input.retention_monthly_30d) : null,
+  };
+}
+
+function deserialize(row: any): PanelEngagement {
+  return {
+    ...row,
+    ts_active_users: row.ts_active_users ? JSON.parse(row.ts_active_users) : undefined,
+    ts_growth: row.ts_growth ? JSON.parse(row.ts_growth) : undefined,
+    ts_time_spent: row.ts_time_spent ? JSON.parse(row.ts_time_spent) : undefined,
+    retention_weekly_7d: row.retention_weekly_7d ? JSON.parse(row.retention_weekly_7d) : undefined,
+    retention_weekly_30d: row.retention_weekly_30d ? JSON.parse(row.retention_weekly_30d) : undefined,
+    retention_monthly_7d: row.retention_monthly_7d ? JSON.parse(row.retention_monthly_7d) : undefined,
+    retention_monthly_30d: row.retention_monthly_30d ? JSON.parse(row.retention_monthly_30d) : undefined,
+  };
+}
+
+export const EngagementModel = {
+  find(product_id: string, limit = 30): PanelEngagement[] {
+    const rows = getDb()
+      .prepare('SELECT * FROM panel_engagement WHERE product_id=? ORDER BY snapshot_date DESC LIMIT ?')
+      .all(product_id, limit) as any[];
+    return rows.map(deserialize);
+  },
+
+  findByDate(product_id: string, snapshot_date: string): PanelEngagement | undefined {
+    const row = getDb()
+      .prepare('SELECT * FROM panel_engagement WHERE product_id=? AND snapshot_date=?')
+      .get(product_id, snapshot_date) as any;
+    return row ? deserialize(row) : undefined;
+  },
+
+  upsert(input: PanelEngagementInput): void {
+    const data = serialize(input);
+    getDb().prepare(`
+      INSERT INTO panel_engagement (
+        product_id, snapshot_date, period_days,
+        active_users, avg_time_per_user_minutes, avg_time_per_session_minutes,
+        ts_active_users, ts_growth, ts_time_spent,
+        retention_weekly_7d, retention_weekly_30d, retention_monthly_7d, retention_monthly_30d,
+        run_id
+      ) VALUES (
+        @product_id, @snapshot_date, @period_days,
+        @active_users, @avg_time_per_user_minutes, @avg_time_per_session_minutes,
+        @ts_active_users, @ts_growth, @ts_time_spent,
+        @retention_weekly_7d, @retention_weekly_30d, @retention_monthly_7d, @retention_monthly_30d,
+        @run_id
+      )
+      ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
+        active_users=excluded.active_users,
+        avg_time_per_user_minutes=excluded.avg_time_per_user_minutes,
+        avg_time_per_session_minutes=excluded.avg_time_per_session_minutes,
+        ts_active_users=excluded.ts_active_users,
+        ts_growth=excluded.ts_growth,
+        ts_time_spent=excluded.ts_time_spent,
+        retention_weekly_7d=excluded.retention_weekly_7d,
+        retention_weekly_30d=excluded.retention_weekly_30d,
+        retention_monthly_7d=excluded.retention_monthly_7d,
+        retention_monthly_30d=excluded.retention_monthly_30d,
+        run_id=excluded.run_id
+    `).run(data);
+  },
+};

@@ -1,0 +1,1612 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quest DataLens — Lethal Animal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+  <style>
+    body { background: #0f1117; color: #e2e8f0; font-family: 'SF Pro Display', -apple-system, sans-serif; }
+    .card { background: #1a1d2e; border: 1px solid #2a2d3e; border-radius: 12px; }
+    .stat-card { background: linear-gradient(135deg, #1a1d2e 0%, #1e2235 100%); border: 1px solid #2a2d3e; border-radius: 12px; }
+    .chart-container { width: 100%; height: 280px; }
+    .chart-lg { width: 100%; height: 340px; }
+    .tab-active { background: #3b82f6; color: white; }
+    .tab-inactive { background: #1e2235; color: #94a3b8; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .tag-green { background: rgba(34,197,94,0.15); color: #22c55e; }
+    .tag-blue { background: rgba(59,130,246,0.15); color: #60a5fa; }
+    .tag-purple { background: rgba(168,85,247,0.15); color: #c084fc; }
+    .tag-orange { background: rgba(251,146,60,0.15); color: #fb923c; }
+  .range-btn { background: rgba(30,34,53,0.8); color: #64748b; border: 1px solid #1e2235; cursor: pointer; }
+  .range-btn:hover { color: #94a3b8; border-color: #334155; }
+  .range-active { background: rgba(59,130,246,0.2); color: #60a5fa; border-color: #3b82f6; }
+    .loading { color: #94a3b8; font-size: 14px; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #1a1d2e; }
+    ::-webkit-scrollbar-thumb { background: #2a2d3e; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen">
+
+<!-- Header -->
+<div class="border-b border-gray-800 px-6 py-4 flex items-center justify-between">
+  <div class="flex items-center gap-3">
+    <div class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm">Q</div>
+    <div>
+      <div class="font-semibold text-white">Quest DataLens</div>
+      <div class="text-xs text-gray-500">Meta Horizon Store Analytics</div>
+    </div>
+  </div>
+  <div class="flex items-center gap-4">
+    <span class="tag tag-green">● Live</span>
+    <div class="text-xs text-gray-500">
+      <span id="sync-time">Loading...</span>
+    </div>
+  </div>
+</div>
+
+<!-- Product Header -->
+<div class="px-6 py-5 border-b border-gray-800">
+  <div class="flex items-center justify-between">
+    <div>
+      <h1 class="text-2xl font-bold text-white">Lethal Animal</h1>
+      <div class="flex items-center gap-2 mt-1">
+        <span class="tag tag-blue">Meta Quest</span>
+        <span class="tag tag-purple">Games</span>
+        <span class="tag tag-green">Released</span>
+    <span class="text-xs text-gray-500 ml-1">v2.06.10</span>
+      </div>
+    </div>
+    <div class="text-right">
+      <!-- Week Range Selectors -->
+      <div class="flex items-center gap-2 justify-end mb-1">
+        <label class="text-xs text-gray-500">From</label>
+        <select id="week-start" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+        <label class="text-xs text-gray-500">To</label>
+        <select id="week-end" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+      </div>
+      <div class="text-sm text-blue-400 font-semibold" id="period-label">—</div>
+      <div class="text-xs text-gray-500 mt-0.5" id="granularity-label">weekly · natural weeks</div>
+    </div>
+  </div>
+</div>
+
+<!-- Panel Tabs — 8-col grid so 2 tabs ≈ 1 KPI card width -->
+<div class="px-6 pt-4 pb-0 grid grid-cols-4 md:grid-cols-8 gap-3">
+  <button onclick="showPanel('overview')" id="tab-overview" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Overview</button>
+  <button onclick="showPanel('funnel')" id="tab-funnel" class="tab-active py-2 rounded-lg text-sm font-medium transition-all text-center">Funnel</button>
+  <button onclick="showPanel('revenue')" id="tab-revenue" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Revenue</button>
+  <button onclick="showPanel('engagement')" id="tab-engagement" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">User Engagement</button>
+  <button onclick="showPanel('addon')" id="tab-addon" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Add-on Content</button>
+</div>
+
+<!-- Main Content -->
+<div class="px-6 py-4 space-y-4">
+
+  <!-- ===== OVERVIEW PANEL ===== -->
+  <div id="panel-overview" class="hidden">
+
+    <!-- Lifetime Totals -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Lifetime Add-on Revenue</div>
+        <div class="text-2xl font-bold text-white" id="kpi-lifetime-addon-revenue">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Lifetime Active Users</div>
+        <div class="text-2xl font-bold text-white" id="kpi-lifetime-active-users">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Lifetime Installs</div>
+        <div class="text-2xl font-bold text-white" id="kpi-lifetime-installs">—</div>
+      </div>
+    </div>
+
+    <!-- Charts with integrated period KPIs -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <!-- Add-on Revenue -->
+      <div class="card p-4">
+        <div class="flex justify-between items-start mb-3">
+          <div class="text-sm font-semibold text-gray-300">Add-on Content Revenue</div>
+          <div class="text-lg font-bold text-white" id="kpi-period-addon-revenue">—</div>
+        </div>
+        <div class="chart-container" id="chart-overview-revenue"></div>
+      </div>
+      <!-- Installs -->
+      <div class="card p-4">
+        <div class="flex justify-between items-start mb-3">
+          <div class="text-sm font-semibold text-gray-300">Installs</div>
+          <div class="text-lg font-bold text-white" id="kpi-period-installs">—</div>
+        </div>
+        <div class="chart-container" id="chart-overview-installs"></div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <!-- Active Users -->
+      <div class="card p-4">
+        <div class="flex justify-between items-start mb-3">
+          <div class="text-sm font-semibold text-gray-300">Active Users</div>
+          <div class="text-lg font-bold text-white" id="kpi-period-active-users">—</div>
+        </div>
+        <div class="chart-container" id="chart-overview-active-users"></div>
+      </div>
+      <!-- Average Time Spent -->
+      <div class="card p-4">
+        <div class="flex justify-between items-start mb-3">
+          <div class="text-sm font-semibold text-gray-300">Average Time Spent per User</div>
+          <div class="text-right">
+            <div class="text-lg font-bold text-white" id="kpi-avg-time">—</div>
+          </div>
+        </div>
+        <div class="chart-container" id="chart-overview-avg-time"></div>
+      </div>
+    </div>
+
+    <!-- App Ratings: 1/4 width, same height as chart cards -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+      <div class="card p-4 flex flex-col" style="min-height:336px">
+        <div class="flex justify-between items-center mb-3">
+          <div class="text-sm font-semibold text-gray-300">App Ratings</div>
+          <div class="flex items-baseline gap-1">
+            <div class="text-lg font-bold text-yellow-400" id="kpi-rating-avg">—</div>
+            <div class="text-xs text-gray-500" id="kpi-rating-count"></div>
+          </div>
+        </div>
+        <div id="overview-ratings" class="flex-1 flex flex-col justify-center space-y-3"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ===== FUNNEL PANEL ===== -->
+  <div id="panel-funnel">
+    <!-- Attribution Switcher -->
+    <div class="flex items-center gap-2 mb-4">
+      <span class="text-xs text-gray-500">Attribution:</span>
+      <button onclick="setFunnelAttribution('event surface')" id="attr-event"
+        class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Event Surface</button>
+      <button onclick="setFunnelAttribution('last-touch surface')" id="attr-last-touch"
+        class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Last-touch Surface</button>
+    </div>
+
+    <!-- Top KPIs -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Reach</div>
+        <div class="text-2xl font-bold text-white" id="kpi-reach">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Clicks</div>
+        <div class="text-2xl font-bold text-blue-400" id="kpi-clicks">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Conversions</div>
+        <div class="text-2xl font-bold text-green-400" id="kpi-conversions">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">App adds to wishlist</div>
+        <div class="text-2xl font-bold text-purple-400" id="kpi-wishlist-adds">—</div>
+      </div>
+    </div>
+
+    <!-- Row: Funnel conversion + Time series -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <!-- Funnel conversion -->
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Funnel conversion</div>
+          <div class="flex gap-1 flex-wrap justify-end" id="surface-btns"></div>
+        </div>
+        <div id="funnel-visual"></div>
+      </div>
+      <!-- Time series (4 tabs) -->
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Time series</div>
+          <div class="flex gap-1">
+            <button onclick="switchCardTab('funnel-ts','reach')" data-cardtab="funnel-ts-reach"
+              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Reach</button>
+            <button onclick="switchCardTab('funnel-ts','clicks')" data-cardtab="funnel-ts-clicks"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Clicks</button>
+            <button onclick="switchCardTab('funnel-ts','conv')" data-cardtab="funnel-ts-conv"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Conversions</button>
+            <button onclick="switchCardTab('funnel-ts','wishlist')" data-cardtab="funnel-ts-wishlist"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Wishlist</button>
+          </div>
+        </div>
+        <div id="funnel-ts-reach" class="card-tab-content"><div class="chart-container" id="chart-ts-reach"></div></div>
+        <div id="funnel-ts-clicks" class="card-tab-content hidden"><div class="chart-container" id="chart-ts-clicks"></div></div>
+        <div id="funnel-ts-conv" class="card-tab-content hidden"><div class="chart-container" id="chart-ts-conv"></div></div>
+        <div id="funnel-ts-wishlist" class="card-tab-content hidden"><div class="chart-container" id="chart-ts-wishlist"></div></div>
+      </div>
+    </div>
+
+    <!-- Row: Conversion time series -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Funnel Steps from Unique Clicks</div>
+        <div class="chart-container" id="chart-conv-ts-clicks"></div>
+      </div>
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Conversions from Wishlist in Last 90 Days</div>
+        <div class="chart-container" id="chart-conv-ts-wl90d"></div>
+      </div>
+    </div>
+
+    <!-- Wishlist KPIs -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Active wishlists</div>
+        <div class="text-2xl font-bold text-white" id="kpi-wl-active">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Additions</div>
+        <div class="text-2xl font-bold text-green-400" id="kpi-wl-additions">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Purchases</div>
+        <div class="text-2xl font-bold text-blue-400" id="kpi-wl-purchases">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Deletions</div>
+        <div class="text-2xl font-bold text-red-400" id="kpi-wl-deletions">—</div>
+      </div>
+    </div>
+
+    <!-- Wishlist time series -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Wishlist time series</div>
+        <div class="chart-container" id="chart-wishlist-ts"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== REVENUE PANEL ===== -->
+  <div id="panel-revenue" class="hidden">
+    <!-- KPI Row -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Total Revenue</div>
+        <div class="text-2xl font-bold text-green-400" id="kpi-total-revenue">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Add-on Revenue</div>
+        <div class="text-2xl font-bold text-blue-400" id="kpi-addon-revenue">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Entitlements</div>
+        <div class="text-2xl font-bold text-purple-400" id="kpi-entitlements">—</div>
+      </div>
+    </div>
+
+    <!-- Row 1: Total revenue | Add-on content revenue (2 tabs) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Total revenue</div>
+        <div class="chart-container" id="chart-daily-revenue"></div>
+      </div>
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Add-on content revenue</div>
+          <div class="flex gap-1">
+            <button onclick="switchCardTab('rev-addon','usd')" data-cardtab="rev-addon-usd"
+              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Revenue (USD)</button>
+            <button onclick="switchCardTab('rev-addon','ent')" data-cardtab="rev-addon-ent"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
+          </div>
+        </div>
+        <div id="rev-addon-usd" class="card-tab-content"><div class="chart-container" id="chart-addon-revenue"></div></div>
+        <div id="rev-addon-ent" class="card-tab-content hidden"><div class="chart-container" id="chart-rev-addon-ent"></div></div>
+      </div>
+    </div>
+
+    <!-- Row 2: App entitlements (grant table) | Revenue by item table -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">App entitlements</div>
+        <div class="chart-container" id="chart-app-entitlements"></div>
+      </div>
+      <div class="card p-4" style="min-height:336px">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content revenue by item</div>
+        <div id="revenue-items-table" class="overflow-x-auto"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== ENGAGEMENT PANEL ===== -->
+  <div id="panel-engagement" class="hidden">
+    <!-- Row 1: Active users | Growth accounting -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Active users</div>
+        <div class="chart-container" id="chart-dau"></div>
+      </div>
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Growth accounting</div>
+          <div class="flex gap-1 flex-wrap">
+            <button onclick="switchCardTab('eng-growth','new')" data-cardtab="eng-growth-new"
+              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">New users</button>
+            <button onclick="switchCardTab('eng-growth','ret7')" data-cardtab="eng-growth-ret7"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Retained 7d</button>
+            <button onclick="switchCardTab('eng-growth','ret30')" data-cardtab="eng-growth-ret30"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Retained 30d</button>
+            <button onclick="switchCardTab('eng-growth','res7')" data-cardtab="eng-growth-res7"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Resurrected 7d</button>
+            <button onclick="switchCardTab('eng-growth','res30')" data-cardtab="eng-growth-res30"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Resurrected 30d</button>
+          </div>
+        </div>
+        <div id="eng-growth-new" class="card-tab-content"><div class="chart-container" id="chart-growth-new"></div></div>
+        <div id="eng-growth-ret7" class="card-tab-content hidden"><div class="chart-container" id="chart-growth-ret7"></div></div>
+        <div id="eng-growth-ret30" class="card-tab-content hidden"><div class="chart-container" id="chart-growth-ret30"></div></div>
+        <div id="eng-growth-res7" class="card-tab-content hidden"><div class="chart-container" id="chart-growth-res7"></div></div>
+        <div id="eng-growth-res30" class="card-tab-content hidden"><div class="chart-container" id="chart-growth-res30"></div></div>
+      </div>
+    </div>
+
+    <!-- Row 3: Avg time per user | Avg time per session -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Average time spent per user</div>
+        <div class="chart-container" id="chart-time-per-user"></div>
+      </div>
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Average time spent per session</div>
+        <div class="chart-container" id="chart-time-per-session"></div>
+      </div>
+    </div>
+
+    <!-- Row 4: Retention rate (1x standard chart card = 50%) -->
+    <div class="card p-4 mb-4" style="max-width:50%">
+      <div class="flex items-center gap-3 mb-3">
+        <div class="text-sm font-semibold text-gray-300">Retention rate</div>
+        <div class="flex gap-1">
+          <button onclick="setRetentionTab('weekly_7d')" id="ret-tab-weekly_7d" class="tab-active px-2 py-1 rounded text-xs font-medium transition-all">Weekly / 7d</button>
+          <button onclick="setRetentionTab('weekly_30d')" id="ret-tab-weekly_30d" class="tab-inactive px-2 py-1 rounded text-xs font-medium transition-all">Weekly / 30d</button>
+          <button onclick="setRetentionTab('monthly_7d')" id="ret-tab-monthly_7d" class="tab-inactive px-2 py-1 rounded text-xs font-medium transition-all">Monthly / 7d</button>
+          <button onclick="setRetentionTab('monthly_30d')" id="ret-tab-monthly_30d" class="tab-inactive px-2 py-1 rounded text-xs font-medium transition-all">Monthly / 30d</button>
+        </div>
+      </div>
+      <div id="retention-table" class="overflow-x-auto text-xs"></div>
+    </div>
+  </div>
+
+  <!-- ===== ADDON CONTENT PANEL ===== -->
+  <div id="panel-addon" class="hidden">
+    <!-- KPI Row -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Add-on content revenue</div>
+        <div class="text-2xl font-bold text-green-400" id="kpi-addon-total-rev">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Add-on content entitlements</div>
+        <div class="text-2xl font-bold text-blue-400" id="kpi-addon-total-ent">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">ARPU</div>
+        <div class="text-2xl font-bold text-purple-400" id="kpi-arpu">—</div>
+      </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">ARPPU</div>
+        <div class="text-2xl font-bold text-orange-400" id="kpi-arppu">—</div>
+      </div>
+    </div>
+
+    <!-- Row 1: Add-on content time series (5 tabs) | Entitlement sources -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Add-on content time series</div>
+          <div class="flex gap-1 flex-wrap">
+            <button onclick="switchCardTab('addon-ts','ent')" data-cardtab="addon-ts-ent"
+              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
+            <button onclick="switchCardTab('addon-ts','bundles')" data-cardtab="addon-ts-bundles"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Bundles</button>
+            <button onclick="switchCardTab('addon-ts','ftrecur')" data-cardtab="addon-ts-ftrecur"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">First-time vs recurring</button>
+            <button onclick="switchCardTab('addon-ts','arpu')" data-cardtab="addon-ts-arpu"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">ARPU</button>
+            <button onclick="switchCardTab('addon-ts','arppu')" data-cardtab="addon-ts-arppu"
+              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">ARPPU</button>
+          </div>
+        </div>
+        <div id="addon-ts-ent" class="card-tab-content"><div class="chart-container" id="chart-addon-entitlements"></div></div>
+        <div id="addon-ts-bundles" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-bundles"></div></div>
+        <div id="addon-ts-ftrecur" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-first-recurring"></div></div>
+        <div id="addon-ts-arpu" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-arpu"></div></div>
+        <div id="addon-ts-arppu" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-arppu"></div></div>
+      </div>
+      <div class="card p-4" style="min-height:336px">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Entitlement sources</div>
+        <div id="addon-sources-table" class="overflow-x-auto"></div>
+      </div>
+    </div>
+
+    <!-- Row 2: Add-on content items -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4" style="min-height:336px">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content items</div>
+        <div id="addon-items-table" class="overflow-x-auto"></div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Footer -->
+<div class="px-6 py-3 border-t border-gray-800 text-xs text-gray-600 flex justify-between">
+  <span>Quest DataLens v0.1 · Data Source: Meta Horizon Store Analytics</span>
+  <span id="footer-note">5/5 panels scraped</span>
+</div>
+
+<script>
+const PRODUCT_ID = '23963943953294730';
+const API = '/api';
+
+/**
+ * allData stores the MERGED view for the current range selection.
+ * rawData stores the full arrays from the API (all weekly snapshots).
+ * availableWeeks stores sorted [{snapshot_date, label}] for dropdown options.
+ */
+let allData = {};
+let rawData = {};
+let availableWeeks = []; // sorted oldest→newest
+let chartsInited = {};
+let selectedStartWeek = ''; // snapshot_date of start week
+let selectedEndWeek = '';   // snapshot_date of end week
+let currentFunnelAttribution = 'event surface'; // 'event surface' | 'last-touch surface'
+
+// ── Week-based Data Merging ──────────────────
+
+/**
+ * Merge N most recent weekly snapshots into a single object.
+ * - Time series arrays are concatenated and sorted by date
+ * - Scalar KPIs are summed (for counts/revenue) or averaged (for rates/percentages)
+ * - The latest snapshot's non-aggregatable fields (like lifetime_*, rating_*) are preserved
+ */
+function mergeSnapshots(snapshots, weekCount) {
+  if (!snapshots || !snapshots.length) return null;
+
+  // Sort descending by snapshot_date, take the most recent N weeks
+  const sorted = [...snapshots].sort((a, b) => b.snapshot_date.localeCompare(a.snapshot_date));
+  const selected = weekCount === 'all' ? sorted : sorted.slice(0, weekCount);
+  // Reverse so oldest first (for time series concatenation)
+  const weeks = [...selected].reverse();
+
+  if (!weeks.length) return null;
+  const latest = sorted[0]; // most recent week for non-aggregatable fields
+
+  // Start with a shallow copy of the latest record
+  const merged = { ...latest };
+
+  // Identify time series keys (arrays of objects with .date field)
+  const tsKeys = Object.keys(latest).filter(k => {
+    const v = latest[k];
+    return Array.isArray(v) && v.length > 0 && v[0] && typeof v[0] === 'object' && 'date' in v[0];
+  });
+
+  // Concatenate time series from all selected weeks, deduplicate by composite key
+  // Some series have multiple rows per date (e.g. ts_total_revenue by type, ts_entitlement_grants by grant_reason)
+  for (const key of tsKeys) {
+    const byKey = new Map();
+    for (const week of weeks) {
+      const arr = week[key];
+      if (!Array.isArray(arr)) continue;
+      for (const row of arr) {
+        if (!row.date) continue;
+        // Build composite key: date + type/grant_reason/entitlement_type if present
+        const extra = row.type || row.grant_reason || row['Entitlement type'] || '';
+        const mapKey = row.date + '||' + extra;
+        byKey.set(mapKey, row);
+      }
+    }
+    merged[key] = [...byKey.values()].sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  // Sum scalar KPI fields across weeks (counts, revenue totals)
+  const sumKeys = [
+    'reach', 'clicks', 'conversions', 'wishlist_adds',
+    'total_revenue', 'addon_revenue', 'total_entitlements',
+    'active_users',
+    'period_addon_revenue', 'period_installs', 'period_active_users',
+  ];
+  for (const key of sumKeys) {
+    if (latest[key] == null) continue;
+    merged[key] = weeks.reduce((sum, w) => sum + (w[key] || 0), 0);
+  }
+
+  // Average rate/percentage fields across weeks
+  const avgKeys = [
+    'avg_time_per_user_minutes', 'avg_time_per_session_minutes',
+    'avg_time_spent_minutes',
+    'arpu', 'arppu',
+  ];
+  for (const key of avgKeys) {
+    if (latest[key] == null) continue;
+    const vals = weeks.map(w => w[key]).filter(v => v != null);
+    merged[key] = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  }
+
+  // Recalculate funnel rates from summed counts (weighted, not simple average)
+  if (merged.reach && merged.clicks) merged.reach_to_click_rate = merged.clicks / merged.reach;
+  if (merged.clicks && merged.conversions) merged.click_to_conversion_rate = merged.conversions / merged.clicks;
+  if (merged.reach && merged.conversions) merged.reach_to_conversion_rate = merged.conversions / merged.reach;
+
+  // Merge array-of-objects that are NOT time series (like surface_totals, addon_items)
+  // Use latest week's values since these are period totals per week
+  const arrayMergeKeys = ['surface_totals', 'addon_items', 'entitlement_sources'];
+  for (const key of arrayMergeKeys) {
+    if (!Array.isArray(latest[key])) continue;
+    if (weekCount === 1 || weeks.length === 1) {
+      merged[key] = latest[key];
+    } else {
+      merged[key] = aggregateArrayItems(weeks, key);
+    }
+  }
+  // surface_rates: recalculate from aggregated surface_totals (don't sum rates)
+  if (Array.isArray(merged.surface_totals)) {
+    merged.surface_rates = merged.surface_totals.map(s => ({
+      surface: s.surface,
+      reach_to_click: s.reach ? s.clicks / s.reach : 0,
+      click_to_conversion: s.clicks ? s.conversions / s.clicks : 0,
+    }));
+  }
+
+  // Merge wishlist scalar totals
+  const wishlistSumKeys = ['active_wishlists', 'wishlist_additions', 'wishlist_purchases', 'wishlist_deletions'];
+  for (const key of wishlistSumKeys) {
+    if (latest[key] == null) continue;
+    // active_wishlists: use latest value, not sum
+    if (key === 'active_wishlists') {
+      merged[key] = latest[key];
+    } else {
+      merged[key] = weeks.reduce((sum, w) => sum + (w[key] || 0), 0);
+    }
+  }
+
+  // Merge rating data: sum counts across weeks, recalculate percentages
+  const ratingCountKeys = ['rating_5_count', 'rating_4_count', 'rating_3_count', 'rating_2_count', 'rating_1_count'];
+  const summedCounts = {};
+  let totalRatingCount = 0;
+  for (const key of ratingCountKeys) {
+    const sum = weeks.reduce((s, w) => s + (w[key] || 0), 0);
+    summedCounts[key] = sum;
+    merged[key] = sum;
+    totalRatingCount += sum;
+  }
+  merged.rating_count = totalRatingCount;
+
+  // Recalculate percentages from summed counts
+  if (totalRatingCount > 0) {
+    merged.rating_5 = +(summedCounts.rating_5_count / totalRatingCount * 100).toFixed(1);
+    merged.rating_4 = +(summedCounts.rating_4_count / totalRatingCount * 100).toFixed(1);
+    merged.rating_3 = +(summedCounts.rating_3_count / totalRatingCount * 100).toFixed(1);
+    merged.rating_2 = +(summedCounts.rating_2_count / totalRatingCount * 100).toFixed(1);
+    merged.rating_1 = +(summedCounts.rating_1_count / totalRatingCount * 100).toFixed(1);
+  }
+
+  // Weighted average rating from summed counts
+  if (totalRatingCount > 0) {
+    merged.rating_avg = +(
+      (summedCounts.rating_5_count * 5 +
+       summedCounts.rating_4_count * 4 +
+       summedCounts.rating_3_count * 3 +
+       summedCounts.rating_2_count * 2 +
+       summedCounts.rating_1_count * 1) / totalRatingCount
+    ).toFixed(1);
+  }
+
+  merged._weekCount = weeks.length;
+  merged._startDate = weeks[0]?.snapshot_date;
+  merged._endDate = latest.snapshot_date;
+  return merged;
+}
+
+/** Aggregate array items (surface_totals, addon_items) across weeks by name key */
+function aggregateArrayItems(weeks, key) {
+  const nameKey = key === 'surface_totals' || key === 'surface_rates' ? 'surface'
+    : key === 'addon_items' ? 'item' : 'source';
+  const byName = new Map();
+  for (const week of weeks) {
+    const arr = week[key];
+    if (!Array.isArray(arr)) continue;
+    for (const row of arr) {
+      const name = row[nameKey];
+      if (!name) continue;
+      if (!byName.has(name)) { byName.set(name, { ...row }); continue; }
+      const existing = byName.get(name);
+      for (const [k, v] of Object.entries(row)) {
+        if (typeof v === 'number') existing[k] = (existing[k] || 0) + v;
+      }
+    }
+  }
+  return [...byName.values()];
+}
+
+/** No-op filter — data is already scoped by mergeSnapshots */
+function filterByRange(rows) {
+  if (!rows || !rows.length) return [];
+  return rows;
+}
+
+/** Update period label and granularity text in header */
+function updatePeriodHeader() {
+  const source = allData.funnel || allData.revenue || allData.engagement || allData.overview;
+  if (!source) {
+    document.getElementById('period-label').textContent = 'No data';
+    return;
+  }
+
+  const wc = source._weekCount || 1;
+  document.getElementById('period-label').textContent =
+    `${wc} week${wc > 1 ? 's' : ''} selected`;
+  document.getElementById('granularity-label').textContent =
+    `${wc * 7} days · daily granularity`;
+}
+
+/** Format a local Date as YYYY-MM-DD without UTC conversion */
+function localDateStr(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${dd}`;
+}
+
+/**
+ * Get the Monday (start) of the natural week (Mon–Sun) containing a given date string.
+ * Returns "YYYY-MM-DD" string for that Monday.
+ */
+function getWeekMonday(dateStr) {
+  const d = new Date(dateStr + 'T12:00:00'); // noon to avoid DST edge cases
+  const day = d.getDay(); // 0=Sun,1=Mon,...,6=Sat
+  const diff = day === 0 ? 6 : day - 1; // days since Monday
+  d.setDate(d.getDate() - diff);
+  return localDateStr(d);
+}
+
+/**
+ * Get the Sunday (end) of the natural week (Mon–Sun) containing a given date string.
+ */
+function getWeekSunday(dateStr) {
+  const mon = new Date(getWeekMonday(dateStr) + 'T12:00:00');
+  mon.setDate(mon.getDate() + 6);
+  return localDateStr(mon);
+}
+
+/** Build week dropdown options from all available weekly snapshots */
+function buildWeekDropdowns() {
+  // Collect all unique snapshot_dates across all panels
+  const allDates = [];
+  for (const panel of ['overview', 'funnelEvent', 'funnelLastTouch', 'revenue', 'engagement', 'addon']) {
+    (rawData[panel] || []).forEach(r => allDates.push(r.snapshot_date));
+  }
+
+  // Group by natural week (Mon–Sun) using the Monday as the canonical key
+  const weekMap = new Map(); // monday -> { monday, sunday }
+  for (const sd of allDates) {
+    const monday = getWeekMonday(sd);
+    if (!weekMap.has(monday)) {
+      const sunday = getWeekSunday(sd);
+      weekMap.set(monday, { monday, sunday });
+    }
+  }
+
+  // Only show fully completed weeks (whose Sunday has already passed)
+  const todayStr = localDateStr(new Date());
+  const currentMonday = getWeekMonday(todayStr);
+  const lastCompletedSunday = localDateStr((() => {
+    const d = new Date(currentMonday + 'T12:00:00');
+    d.setDate(d.getDate() - 1);
+    return d;
+  })());
+
+  // Sort oldest → newest by Monday, exclude current incomplete week
+  availableWeeks = [...weekMap.values()]
+    .filter(w => w.sunday <= lastCompletedSunday)
+    .sort((a, b) => a.monday.localeCompare(b.monday)).map(w => {
+    const mon = new Date(w.monday + 'T00:00:00');
+    const sun = new Date(w.sunday + 'T00:00:00');
+    const fmtD = d => d.toLocaleDateString('en', { month: 'short', day: 'numeric' });
+    return { monday: w.monday, sunday: w.sunday, label: `${fmtD(mon)} – ${fmtD(sun)}` };
+  });
+
+  const startEl = document.getElementById('week-start');
+  const endEl = document.getElementById('week-end');
+  const optionsHtml = availableWeeks.map(w =>
+    `<option value="${w.monday}">${w.label}</option>`
+  ).join('');
+  startEl.innerHTML = optionsHtml;
+  endEl.innerHTML = optionsHtml;
+
+  // Default: latest week selected for both start and end
+  if (availableWeeks.length > 0) {
+    selectedStartWeek = availableWeeks[availableWeeks.length - 1].monday;
+    selectedEndWeek = availableWeeks[availableWeeks.length - 1].monday;
+    startEl.value = selectedStartWeek;
+    endEl.value = selectedEndWeek;
+  }
+}
+
+/** Handle week dropdown change */
+function onWeekRangeChange() {
+  const startEl = document.getElementById('week-start');
+  const endEl = document.getElementById('week-end');
+  selectedStartWeek = startEl.value;
+  selectedEndWeek = endEl.value;
+
+  // Ensure start <= end
+  if (selectedStartWeek > selectedEndWeek) {
+    selectedEndWeek = selectedStartWeek;
+    endEl.value = selectedEndWeek;
+  }
+
+  rebuildMergedData();
+}
+
+/** Rebuild merged data from raw snapshots based on selected week range */
+function rebuildMergedData() {
+  // Compute the full date range: from start week's Monday to end week's Sunday
+  const rangeStart = selectedStartWeek; // already a Monday
+  const rangeEndWeek = availableWeeks.find(w => w.monday === selectedEndWeek);
+  const rangeEnd = rangeEndWeek ? rangeEndWeek.sunday : getWeekSunday(selectedEndWeek);
+
+  const filterMerge = snapshots => {
+    if (!snapshots || !snapshots.length) return null;
+    const inRange = snapshots.filter(s =>
+      s.snapshot_date >= rangeStart && s.snapshot_date <= rangeEnd
+    );
+    return mergeSnapshots(inRange, 'all');
+  };
+
+  allData.overview = filterMerge(rawData.overview);
+  // Funnel: merge based on current attribution selection
+  const funnelRaw = currentFunnelAttribution === 'last-touch surface'
+    ? rawData.funnelLastTouch : rawData.funnelEvent;
+  allData.funnel = filterMerge(funnelRaw);
+  allData.revenue = filterMerge(rawData.revenue);
+  allData.engagement = filterMerge(rawData.engagement);
+  allData.addon = filterMerge(rawData.addon);
+
+  updatePeriodHeader();
+
+  // Force re-render all initialized panels
+  for (const name of Object.keys(chartsInited)) {
+    if (chartsInited[name]) {
+      renderPanel(name);
+    }
+  }
+}
+
+/** Switch funnel attribution and re-render */
+function setFunnelAttribution(attr) {
+  currentFunnelAttribution = attr;
+  // Update button styles
+  const eventBtn = document.getElementById('attr-event');
+  const ltBtn = document.getElementById('attr-last-touch');
+  if (attr === 'event surface') {
+    eventBtn.className = 'tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all';
+    ltBtn.className = 'tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all';
+  } else {
+    eventBtn.className = 'tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all';
+    ltBtn.className = 'tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all';
+  }
+  // Re-merge funnel data and re-render
+  const funnelRaw = attr === 'last-touch surface' ? rawData.funnelLastTouch : rawData.funnelEvent;
+  const rangeEndWeek = availableWeeks.find(w => w.monday === selectedEndWeek);
+  const rangeEnd = rangeEndWeek ? rangeEndWeek.sunday : getWeekSunday(selectedEndWeek);
+  const inRange = (funnelRaw || []).filter(s =>
+    s.snapshot_date >= selectedStartWeek && s.snapshot_date <= rangeEnd
+  );
+  allData.funnel = inRange.length ? mergeSnapshots(inRange, 'all') : null;
+  renderFunnel();
+}
+
+// ── Utility ──────────────────────────────
+function fmt(n) {
+  if (n == null) return '—';
+  if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n/1e3).toFixed(1) + 'K';
+  return n.toLocaleString();
+}
+function fmtUSD(n) {
+  if (n == null) return '—';
+  return '$' + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+function fmtPct(n) {
+  if (n == null) return '—';
+  return (n * 100).toFixed(1) + '%';
+}
+function fmtMin(n) {
+  if (n == null) return '—';
+  return n.toFixed(1) + ' min';
+}
+function shortDate(d) {
+  return d ? d.slice(5) : ''; // "04-06"
+}
+
+// ── Tab switching ─────────────────────────
+function showPanel(name) {
+  ['funnel','revenue','engagement','addon','overview'].forEach(p => {
+    document.getElementById('panel-' + p).classList.add('hidden');
+    document.getElementById('tab-' + p).className = 'tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center';
+  });
+  document.getElementById('panel-' + name).classList.remove('hidden');
+  document.getElementById('tab-' + name).className = 'tab-active py-2 rounded-lg text-sm font-medium transition-all text-center';
+  // Always re-render so time range filter is applied
+  renderPanel(name);
+  chartsInited[name] = true;
+}
+
+// ── ECharts default theme ─────────────────
+const CHART_OPTS = {
+  bg: 'transparent',
+  textStyle: { color: '#94a3b8', fontSize: 11 },
+  grid: { left: 48, right: 16, top: 12, bottom: 32, containLabel: false },
+tooltip: { backgroundColor: '#1e2235', borderColor: '#2a2d3e', textStyle: { color: '#e2e8f0', fontSize: 12 } },
+  axisStyle: { axisLine: { lineStyle: { color: '#2a2d3e' } }, splitLine: { lineStyle: { color: '#1e2235' } }, axisLabel: { color: '#64748b', fontSize: 11 } },
+  colors: ['#3b82f6','#22c55e','#a855f7','#fb923c','#f59e0b','#06b6d4'],
+};
+
+function baseChart(id) {
+  const el = document.getElementById(id);
+  if (!el) return null;
+  const existing = echarts.getInstanceByDom(el);
+  if (existing) existing.dispose();
+  return echarts.init(el, null, { renderer: 'canvas', backgroundColor: 'transparent' });
+}
+
+function lineOpts(dates, series) {
+  return {
+    backgroundColor: 'transparent',
+    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis' },
+    legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+    grid: { ...CHART_OPTS.grid, bottom: 48 },
+    xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle },
+ yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
+    series: series.map((s, i) => ({
+      name: s.name,
+      type: 'line',
+      data: s.data,
+  smooth: true,
+      lineStyle: { color: CHART_OPTS.colors[i], width: 2 },
+      itemStyle: { color: CHART_OPTS.colors[i] },
+      areaStyle: s.area ? { color: CHART_OPTS.colors[i] + '22' } : undefined,
+    symbol: 'circle',
+      symbolSize: 4,
+    })),
+  };
+}
+
+function barOpts(categories, series) {
+  return {
+    backgroundColor: 'transparent',
+    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+    legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+    grid: { ...CHART_OPTS.grid, bottom: 48 },
+    xAxis: { type: 'category', data: categories, ...CHART_OPTS.axisStyle },
+    yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
+    series: series.map((s, i) => ({
+      name: s.name,
+      type: 'bar',
+      data: s.data,
+      stack: s.stack,
+      itemStyle: { color: CHART_OPTS.colors[i], borderRadius: s.stack ? 0 : [2,2,0,0] },
+  })),
+  };
+}
+
+// ── Overview Panel ──────────────────────────
+function renderOverview() {
+  const o = allData.overview;
+  if (!o) return;
+
+  // ── Lifetime totals (top row) ──
+  document.getElementById('kpi-lifetime-addon-revenue').textContent = fmtUSD(o.lifetime_addon_revenue);
+  document.getElementById('kpi-lifetime-active-users').textContent = fmt(o.lifetime_active_users);
+  document.getElementById('kpi-lifetime-installs').textContent = fmt(o.lifetime_installs);
+
+  // ── Period KPIs (integrated into chart card headers) ──
+  document.getElementById('kpi-period-addon-revenue').textContent = o.period_addon_revenue != null ? fmtUSD(o.period_addon_revenue) : '—';
+  document.getElementById('kpi-period-installs').textContent = o.period_installs != null ? fmt(o.period_installs) : '—';
+  document.getElementById('kpi-period-active-users').textContent = o.period_active_users != null ? fmt(o.period_active_users) : '—';
+  document.getElementById('kpi-avg-time').textContent = o.avg_time_spent_minutes != null ? o.avg_time_spent_minutes.toFixed(1) + ' min' : '—';
+
+  // ── Time Series Charts ──
+  if (o.ts_addon_revenue && o.ts_addon_revenue.length) {
+    const rows = filterByRange(o.ts_addon_revenue);
+    const c = baseChart('chart-overview-revenue');
+    if (c) c.setOption(lineOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'Revenue (USD)', data: rows.map(r => r.value), area: true },
+    ]));
+  }
+  if (o.ts_installs && o.ts_installs.length) {
+    const rows = filterByRange(o.ts_installs);
+    const c = baseChart('chart-overview-installs');
+    if (c) c.setOption(barOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'Installs', data: rows.map(r => r.value) },
+    ]));
+  }
+  if (o.ts_active_users && o.ts_active_users.length) {
+    const rows = filterByRange(o.ts_active_users);
+    const c = baseChart('chart-overview-active-users');
+    if (c) c.setOption(barOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'Active Users', data: rows.map(r => r.value) },
+    ]));
+  }
+  if (o.ts_avg_time && o.ts_avg_time.length) {
+    const rows = filterByRange(o.ts_avg_time);
+    const c = baseChart('chart-overview-avg-time');
+    if (c) c.setOption(lineOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'Minutes', data: rows.map(r => +(r.value / 60).toFixed(1)) },
+    ]));
+  }
+
+  // ── App Ratings ──
+  document.getElementById('kpi-rating-avg').textContent = o.rating_avg != null ? o.rating_avg.toFixed(1) + ' \u2605' : '—';
+  const ratingCountEl = document.getElementById('kpi-rating-count');
+  if (ratingCountEl) ratingCountEl.textContent = o.rating_count != null ? fmt(o.rating_count) + ' ratings' : '';
+
+  const ratingColors = { 5: '#22c55e', 4: '#84cc16', 3: '#f59e0b', 2: '#fb923c', 1: '#ef4444' };
+  const ratings = [
+    { star: 5, pct: o.rating_5, count: o.rating_5_count },
+    { star: 4, pct: o.rating_4, count: o.rating_4_count },
+    { star: 3, pct: o.rating_3, count: o.rating_3_count },
+    { star: 2, pct: o.rating_2, count: o.rating_2_count },
+    { star: 1, pct: o.rating_1, count: o.rating_1_count },
+  ].filter(r => r.pct != null);
+
+  if (ratings.length) {
+    const maxPct = Math.max(...ratings.map(r => r.pct));
+    document.getElementById('overview-ratings').innerHTML = ratings.map(r => {
+      return `
+      <div class="flex items-center gap-2">
+        <div class="w-7 text-xs text-gray-400 text-right">${r.star}\u2605</div>
+        <div class="flex-1 bg-gray-800 rounded-full h-5 relative overflow-hidden">
+          <div class="h-5 rounded-full" style="width:${(r.pct / maxPct * 100).toFixed(1)}%;background:${ratingColors[r.star]}44;border-right:2px solid ${ratingColors[r.star]}"></div>
+        </div>
+        <div class="text-xs text-right font-semibold whitespace-nowrap" style="color:${ratingColors[r.star]}">${r.pct}% <span class="text-gray-500 font-normal">(${r.count != null ? fmt(r.count) : '—'})</span></div>
+      </div>`;
+    }).join('');
+  }
+}
+
+// ── Card Tab Switcher ──────────��─────────
+function switchCardTab(group, tab) {
+  // Hide all tabs in group, deactivate buttons
+  document.querySelectorAll(`[id^="${group}-"]`).forEach(el => {
+    if (el.classList.contains('card-tab-content')) el.classList.add('hidden');
+  });
+  document.querySelectorAll(`[data-cardtab^="${group}-"]`).forEach(btn => {
+    btn.className = 'tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all';
+  });
+  // Show selected tab, activate button
+  const target = document.getElementById(`${group}-${tab}`);
+  if (target) target.classList.remove('hidden');
+  const btn = document.querySelector(`[data-cardtab="${group}-${tab}"]`);
+  if (btn) btn.className = 'tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all';
+  // Execute pending chart render (charts can't init while hidden)
+  const key = `${group}-${tab}`;
+  if (_pendingChartRenders[key]) {
+    _pendingChartRenders[key]();
+    delete _pendingChartRenders[key];
+  }
+  // Resize any existing charts
+  if (target) {
+    target.querySelectorAll('[id^="chart-"]').forEach(el => {
+      const inst = echarts.getInstanceByDom(el);
+      if (inst) inst.resize();
+    });
+  }
+}
+const _pendingChartRenders = {};
+
+// ── Funnel Panel ──────────────────────────
+function renderFunnel() {
+  const f = allData.funnel;
+  if (!f) return;
+
+  // ── Top KPIs ──
+  document.getElementById('kpi-reach').textContent = fmt(f.reach);
+  document.getElementById('kpi-clicks').textContent = fmt(f.clicks);
+  document.getElementById('kpi-conversions').textContent = fmt(f.conversions);
+  document.getElementById('kpi-wishlist-adds').textContent = fmt(f.wishlist_adds);
+
+  // ── Funnel by surface (preserve current selection) ──
+  if (f.surface_totals && f.surface_totals.length) {
+    const surfaces = f.surface_totals;
+    const prevSurface = window._currentSurface;
+    const hasPrev = prevSurface && surfaces.find(x => x.surface === prevSurface);
+    const activeSurface = hasPrev ? prevSurface : surfaces[0].surface;
+    const btnContainer = document.getElementById('surface-btns');
+    btnContainer.innerHTML = surfaces.map((s, i) =>
+      `<button onclick="renderSurfaceFunnel('${s.surface.replace(/'/g, "\\'")}')"
+        id="sfbtn-${i}" class="${s.surface === activeSurface ? 'tab-active' : 'tab-inactive'} px-3 py-1 rounded-md text-xs font-semibold transition-all">${s.surface}</button>`
+    ).join('');
+    window._funnelSurfaces = surfaces;
+    renderSurfaceFunnel(activeSurface);
+  }
+
+  // ── Time series: 4 tabs (render visible, defer hidden) ──
+  if (f.ts_funnel && f.ts_funnel.length) {
+    const rows = filterByRange(f.ts_funnel);
+    const dates = rows.map(r => shortDate(r.date));
+    const renderTs = (id, name, key) => {
+      const c = baseChart(id);
+      if (c) c.setOption(barOpts(dates, [{ name, data: rows.map(r => r[key]) }]));
+    };
+    const tabs = [
+      ['funnel-ts-reach', 'chart-ts-reach', 'Reach', 'reach'],
+      ['funnel-ts-clicks', 'chart-ts-clicks', 'Clicks', 'clicks'],
+      ['funnel-ts-conv', 'chart-ts-conv', 'Conversions', 'conversions'],
+      ['funnel-ts-wishlist', 'chart-ts-wishlist', 'Wishlist adds', 'wishlist_adds'],
+    ];
+    for (const [tabId, chartId, name, key] of tabs) {
+      const tabEl = document.getElementById(tabId);
+      if (tabEl && !tabEl.classList.contains('hidden')) {
+        renderTs(chartId, name, key);
+      } else {
+        _pendingChartRenders[tabId] = () => renderTs(chartId, name, key);
+      }
+    }
+  }
+
+  // ── Conversion time series: 2 charts side by side ──
+  if (f.ts_conversion && f.ts_conversion.length) {
+    const rows = filterByRange(f.ts_conversion);
+    const dates = rows.map(r => shortDate(r.date));
+    const c = baseChart('chart-conv-ts-clicks');
+    if (c) c.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
+      legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+      grid: { ...CHART_OPTS.grid, bottom: 48 },
+      xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle },
+      yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
+      series: [
+        { name: 'Click→Conversion', type: 'line', data: rows.map(r => r.click_to_conversion_rate), smooth: true, lineStyle: { color: '#22c55e', width: 2 }, itemStyle: { color: '#22c55e' }, areaStyle: { color: '#22c55e22' } },
+        { name: 'Click→Wishlist', type: 'line', data: rows.map(r => r.click_to_wishlist_rate), smooth: true, lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' } },
+      ],
+    });
+  }
+
+  if (f.ts_wishlist_90d && f.ts_wishlist_90d.length) {
+    const rows = filterByRange(f.ts_wishlist_90d);
+    const dates = rows.map(r => shortDate(r.date));
+    const c = baseChart('chart-conv-ts-wl90d');
+    if (c) c.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
+      legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+      grid: { ...CHART_OPTS.grid, bottom: 48 },
+      xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle },
+      yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
+      series: [{
+        name: '90d Wishlist Conv.', type: 'line', data: rows.map(r => r.value), smooth: true,
+        lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' },
+        areaStyle: { color: '#a855f722' }, symbol: 'circle', symbolSize: 4,
+      }],
+    });
+  }
+
+  // ── 6. Wishlist KPIs ──
+  document.getElementById('kpi-wl-active').textContent = fmt(f.active_wishlists);
+  document.getElementById('kpi-wl-additions').textContent = fmt(f.wishlist_additions);
+  document.getElementById('kpi-wl-purchases').textContent = fmt(f.wishlist_purchases);
+  document.getElementById('kpi-wl-deletions').textContent = fmt(f.wishlist_deletions);
+
+  // ── 7. Wishlist time series ──
+  if (f.ts_wishlist && f.ts_wishlist.length) {
+    const rows = filterByRange(f.ts_wishlist);
+    const dates = rows.map(r => shortDate(r.date));
+    const c = baseChart('chart-wishlist-ts');
+    if (c) c.setOption(barOpts(dates, [
+      { name: 'Additions', data: rows.map(r => r.additions), stack: 'wl' },
+      { name: 'Purchases', data: rows.map(r => r.purchases), stack: 'wl' },
+      { name: 'Deletions', data: rows.map(r => -(r.deletions || 0)), stack: 'wl' },
+    ]));
+  }
+}
+
+/** Render a 4-layer funnel for a specific surface */
+function renderSurfaceFunnel(surfaceName) {
+  const surfaces = window._funnelSurfaces;
+  if (!surfaces) return;
+  const s = surfaces.find(x => x.surface === surfaceName);
+  if (!s) return;
+  window._currentSurface = surfaceName;
+
+  surfaces.forEach((sf, i) => {
+    const btn = document.getElementById('sfbtn-' + i);
+    if (btn) btn.className = (sf.surface === surfaceName ? 'tab-active' : 'tab-inactive') +
+      ' px-3 py-1 rounded-md text-xs font-semibold transition-all';
+  });
+
+  const reach = s.reach || 0, clicks = s.clicks || 0, conv = s.conversions || 0, wl = s.wishlist || 0;
+
+  const layers = [
+    { label: 'Reach', value: reach, color: '#3b82f6', bg: 'rgba(59,130,246,0.35)', border: 'rgba(59,130,246,0.7)' },
+    { label: 'Clicks', value: clicks, color: '#22c55e', bg: 'rgba(34,197,94,0.35)', border: 'rgba(34,197,94,0.7)' },
+    { label: 'Conversions', value: conv, color: '#a855f7', bg: 'rgba(168,85,247,0.35)', border: 'rgba(168,85,247,0.7)' },
+    { label: 'Wishlist', value: wl, color: '#fb923c', bg: 'rgba(251,146,60,0.35)', border: 'rgba(251,146,60,0.7)' },
+  ];
+  const stepRates = [
+    reach ? clicks / reach : 0,
+    clicks ? conv / clicks : 0,
+    clicks ? wl / clicks : 0,
+  ];
+  const reachToConvRate = reach ? conv / reach : 0;
+
+  const widths = [66, 54, 42, 30];   // fixed decreasing %
+  const barH = 42, gapH = 28;
+  const LP = 6;  // left zone % for arrow (compact)
+  const FW = 100 - LP; // funnel zone width %
+  const totalH = 4 * barH + 3 * gapH;
+  // Absolute % positions for each bar
+  const bL = (i) => LP + FW * (100 - widths[i]) / 200; // bar left edge %
+  const bR = (i) => LP + FW * (100 + widths[i]) / 200; // bar right edge %
+
+  const el = document.getElementById('funnel-visual');
+  let html = '';
+
+  // ── Layers: bar (value centered) + label right-adjacent ──
+  layers.forEach((l, i) => {
+    const y = i * (barH + gapH);
+    const left = bL(i), right = 100 - bR(i);
+    html += `<div style="position:absolute;top:${y}px;left:${left}%;right:${right}%;height:${barH}px;
+      background:${l.bg};border:1.5px solid ${l.border};border-radius:6px;display:flex;align-items:center;justify-content:center">
+      <span style="color:#fff;font-size:15px;font-weight:700">${fmt(l.value)}</span>
+    </div>`;
+    // Label snug to bar right edge
+    html += `<div style="position:absolute;top:${y}px;left:${bR(i)}%;height:${barH}px;display:flex;align-items:center;padding-left:8px">
+      <span style="color:${l.color};font-size:13px;font-weight:600;white-space:nowrap">${l.label}</span>
+    </div>`;
+  });
+
+  // ── Trapezoid shadows + rate between layers ──
+  for (let i = 0; i < 3; i++) {
+    const y = i * (barH + gapH) + barH;
+    const tL = bL(i), tR = bR(i), nL = bL(i+1), nR = bR(i+1);
+    // Div spans the wider (top) bar; polygon bottom insets map to narrower bar
+    const topW = tR - tL;
+    const bl = ((nL - tL) / topW * 100).toFixed(1);
+    const br = ((nR - tL) / topW * 100).toFixed(1);
+    html += `<div style="position:absolute;top:${y}px;left:${tL}%;right:${100 - tR}%;height:${gapH}px">
+      <svg width="100%" height="100%" viewBox="0 0 100 ${gapH}" preserveAspectRatio="none">
+        <polygon points="0,0 100,0 ${br},${gapH} ${bl},${gapH}" fill="rgba(255,255,255,0.05)"/>
+      </svg>
+    </div>`;
+    // Rate value centered in the gap
+    html += `<div style="position:absolute;top:${y}px;left:${tL}%;right:${100 - tR}%;height:${gapH}px;display:flex;align-items:center;justify-content:center;pointer-events:none">
+      <span style="color:#fff;font-size:13px;font-weight:600;text-shadow:0 1px 4px rgba(0,0,0,0.6)">${fmtPct(stepRates[i])}</span>
+    </div>`;
+  }
+
+  // ── Right-angle polyline: Reach → Conversions ──
+  const reachY = barH / 2;
+  const convY = 2 * (barH + gapH) + barH / 2;
+  const reachL = bL(0);
+  const convL = bL(2);
+  const elbowX = reachL - 3; // vertical segment 3% left of Reach bar edge
+  const arrowGap = 0.8;      // arrow stops before entering Conv bar
+  const lc = '#64748b';
+
+  // Horizontal: Reach bar left → elbow
+  html += `<div style="position:absolute;top:${reachY}px;left:${elbowX}%;width:${reachL - elbowX}%;border-top:1.5px solid ${lc};pointer-events:none"></div>`;
+  // Vertical: elbow down
+  html += `<div style="position:absolute;top:${reachY}px;left:${elbowX}%;height:${convY - reachY}px;border-left:1.5px solid ${lc};pointer-events:none"></div>`;
+  // Horizontal: elbow → near Conv bar left (stop before bar)
+  html += `<div style="position:absolute;top:${convY}px;left:${elbowX}%;width:${convL - elbowX - arrowGap}%;border-top:1.5px solid ${lc};pointer-events:none"></div>`;
+  // Arrowhead stopping outside Conv bar
+  html += `<div style="position:absolute;top:${convY - 3.5}px;left:${convL - arrowGap}%;width:0;height:0;border-left:6px solid ${lc};border-top:3.5px solid transparent;border-bottom:3.5px solid transparent;pointer-events:none;transform:translateX(-6px)"></div>`;
+  // Rate label on the vertical segment
+  html += `<div style="position:absolute;top:${(reachY + convY) / 2 - 10}px;left:${elbowX - 5}%;width:10%;height:20px;display:flex;align-items:center;justify-content:center;pointer-events:none">
+    <span style="background:#1a1d2e;padding:1px 5px;border-radius:3px;color:#fff;font-size:12px;font-weight:700">${fmtPct(reachToConvRate)}</span>
+  </div>`;
+
+  el.innerHTML = `<div style="position:relative;height:${totalH}px;margin:8px 0">${html}</div>`;
+}
+
+// ── Revenue Panel ──────────────────────────
+function renderRevenue() {
+  const r = allData.revenue;
+  if (!r) return;
+
+  // ── KPIs ──
+  document.getElementById('kpi-total-revenue').textContent = fmtUSD(r.total_revenue);
+  document.getElementById('kpi-addon-revenue').textContent = fmtUSD(r.addon_revenue);
+  document.getElementById('kpi-entitlements').textContent = fmt(r.total_entitlements);
+
+  // ── 1. Total revenue (purchases + refunds, always both series) ──
+  if (r.ts_total_revenue && r.ts_total_revenue.length) {
+    const byDate = new Map();
+    r.ts_total_revenue.forEach(row => {
+      if (!byDate.has(row.date)) byDate.set(row.date, { date: row.date, purchases: 0, refunds: 0 });
+      const d = byDate.get(row.date);
+      if (row.type === 'refunds') d.refunds += Math.abs(row.revenue || 0);
+      else d.purchases += row.revenue || 0;
+    });
+    const rows = filterByRange([...byDate.values()]);
+    const dates = rows.map(d => shortDate(d.date));
+    const c = baseChart('chart-daily-revenue');
+    if (c) c.setOption(lineOpts(dates, [
+      { name: 'Purchases', data: rows.map(d => +d.purchases.toFixed(2)) },
+      { name: 'Refunds', data: rows.map(d => +(-d.refunds).toFixed(2)) },
+    ]));
+  }
+
+  // ── 2. Add-on content revenue (2 tabs: Revenue USD / Entitlements) ──
+  if (r.ts_addon_revenue && r.ts_addon_revenue.length) {
+    const rows = filterByRange(r.ts_addon_revenue);
+    const dates = rows.map(d => shortDate(d.date));
+    // Tab 1: Revenue (USD) — render if visible
+    const renderAddonRev = () => {
+      const c = baseChart('chart-addon-revenue');
+      if (c) c.setOption(lineOpts(dates, [{ name: 'Revenue (USD)', data: rows.map(d => +d.revenue.toFixed(2)) }]));
+    };
+    // Tab 2: Entitlements — from ts_addon_entitlements or fallback to ts_addon_revenue.entitlements
+    const entRows = r.ts_addon_entitlements && r.ts_addon_entitlements.length
+      ? filterByRange(r.ts_addon_entitlements) : rows;
+    const entDates = entRows.map(d => shortDate(d.date));
+    const renderAddonEnt = () => {
+      const c = baseChart('chart-rev-addon-ent');
+      if (c) c.setOption(barOpts(entDates, [{ name: 'Entitlements', data: entRows.map(d => d.value ?? d.entitlements ?? 0) }]));
+    };
+
+    const usdTab = document.getElementById('rev-addon-usd');
+    const entTab = document.getElementById('rev-addon-ent');
+    if (usdTab && !usdTab.classList.contains('hidden')) renderAddonRev();
+    else _pendingChartRenders['rev-addon-usd'] = renderAddonRev;
+    if (entTab && !entTab.classList.contains('hidden')) renderAddonEnt();
+    else _pendingChartRenders['rev-addon-ent'] = renderAddonEnt;
+  }
+
+  // ── 3. App entitlements (time series by grant reason) ──
+  if (r.ts_entitlement_grants && r.ts_entitlement_grants.length) {
+    const filtered = filterByRange(r.ts_entitlement_grants);
+    // Group by date, then by grant_reason
+    const dateMap = {};
+    const reasonSet = new Set();
+    filtered.forEach(g => {
+      if (!g.date) return;
+      if (!dateMap[g.date]) dateMap[g.date] = {};
+      const reason = g.grant_reason || 'Unknown';
+      reasonSet.add(reason);
+      dateMap[g.date][reason] = (dateMap[g.date][reason] || 0) + g.count;
+    });
+    const dates = Object.keys(dateMap).sort();
+    const reasons = [...reasonSet];
+    const series = reasons.map(reason => ({
+      name: reason,
+      data: dates.map(d => dateMap[d][reason] || 0),
+      stack: 'ent',
+    }));
+    const c = baseChart('chart-app-entitlements');
+    if (c) c.setOption(barOpts(dates, series));
+  }
+
+  // ── 4. Add-on content revenue by item ──
+  if (r.addon_items && r.addon_items.length) {
+    document.getElementById('revenue-items-table').innerHTML = `
+      <table class="w-full text-xs">
+        <thead><tr class="border-b border-gray-700">
+          <th class="text-left py-2 pr-4 text-gray-500">Item</th>
+          <th class="text-right py-2 pr-4 text-gray-500">Revenue (USD)</th>
+          <th class="text-right py-2 pr-4 text-gray-500">Entitlements</th>
+          <th class="text-right py-2 text-gray-500">First Time</th>
+        </tr></thead>
+        <tbody>
+          ${r.addon_items.map(item => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
+            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${item.item || '—'}</td>
+            <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(item.revenue)}</td>
+            <td class="py-2 pr-4 text-right text-gray-300">${item.entitlements != null ? fmt(item.entitlements) : '—'}</td>
+            <td class="py-2 text-right text-gray-300">${item.first_time != null ? fmt(item.first_time) : '—'}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+}
+
+// ── Engagement Panel ──────────────────────
+function renderEngagement() {
+  const e = allData.engagement;
+  if (!e) return;
+
+  // ── 1. Active users (Daily) ──
+  if (e.ts_active_users && e.ts_active_users.length) {
+    const rows = filterByRange(e.ts_active_users);
+    const dates = rows.map(r => shortDate(r.date));
+    const c1 = baseChart('chart-dau');
+    if (c1) c1.setOption(barOpts(dates, [
+      { name: 'Active Users', data: rows.map(r => r.value) },
+    ]));
+  }
+
+  // ── 2. Growth accounting (5 tabs) ──
+  if (e.ts_growth && e.ts_growth.length) {
+    const rows = filterByRange(e.ts_growth);
+    const dates = rows.map(r => shortDate(r.date));
+    const growthTabs = [
+      ['eng-growth-new', 'chart-growth-new', 'New users', r => r.new_users],
+      ['eng-growth-ret7', 'chart-growth-ret7', 'Retained users (7d)', r => r.retained_7d],
+      ['eng-growth-ret30', 'chart-growth-ret30', 'Retained users (30d)', r => r.retained_30d],
+      ['eng-growth-res7', 'chart-growth-res7', 'Resurrected users (7d)', r => r.resurrected_7d],
+      ['eng-growth-res30', 'chart-growth-res30', 'Resurrected users (30d)', r => r.resurrected_30d],
+    ];
+    for (const [tabId, chartId, name, accessor] of growthTabs) {
+      const renderFn = () => {
+        const c = baseChart(chartId);
+        if (c) c.setOption(barOpts(dates, [{ name, data: rows.map(accessor) }]));
+      };
+      const tabEl = document.getElementById(tabId);
+      if (tabEl && !tabEl.classList.contains('hidden')) renderFn();
+      else _pendingChartRenders[tabId] = renderFn;
+    }
+  }
+
+  // ── 3. Avg time per user / per session (separate cards) ──
+  if (e.ts_time_spent && e.ts_time_spent.length) {
+    const rows = filterByRange(e.ts_time_spent);
+    const dates = rows.map(r => shortDate(r.date));
+    const c2 = baseChart('chart-time-per-user');
+    if (c2) c2.setOption(lineOpts(dates, [
+      { name: 'Minutes per user', data: rows.map(r => r.per_user_min), area: true },
+    ]));
+    const c3 = baseChart('chart-time-per-session');
+    if (c3) c3.setOption(lineOpts(dates, [
+      { name: 'Minutes per session', data: rows.map(r => r.per_session_min), area: true },
+    ]));
+  }
+
+  // ── 4. Retention table ──
+  renderRetentionTable();
+}
+
+let currentRetentionTab = 'weekly_7d';
+
+function setRetentionTab(tab) {
+  currentRetentionTab = tab;
+  ['weekly_7d','weekly_30d','monthly_7d','monthly_30d'].forEach(t => {
+    const el = document.getElementById('ret-tab-' + t);
+    if (el) el.className = t === tab
+      ? 'tab-active px-2 py-1 rounded text-xs font-medium transition-all'
+      : 'tab-inactive px-2 py-1 rounded text-xs font-medium transition-all';
+  });
+  renderRetentionTable();
+}
+
+function renderRetentionTable() {
+  const e = allData.engagement;
+  if (!e) return;
+  const retKey = 'retention_' + currentRetentionTab;
+  const retData = e[retKey];
+  const el = document.getElementById('retention-table');
+
+  if (!retData || !retData.cohorts || !retData.cohorts.length) {
+    el.innerHTML = '<div class="text-gray-500 py-4 text-center">No retention data available for this view</div>';
+    return;
+  }
+
+  const isMonthly = currentRetentionTab.startsWith('monthly');
+  const winPrefix = isMonthly ? 'M' : 'W';
+
+  const cohortMap = new Map();
+  retData.cohorts.forEach(c => {
+    if (!cohortMap.has(c.cohort_date)) {
+      cohortMap.set(c.cohort_date, { cohort_date: c.cohort_date, new_users: c.new_users, windows: {} });
+    }
+    const entry = cohortMap.get(c.cohort_date);
+    (c.windows || []).forEach(w => { entry.windows[w.window] = w.retention_pct; });
+  });
+
+  const cohorts = [...cohortMap.values()].slice(0, 12);
+  const maxWin = Math.max(...cohorts.map(c => Math.max(0, ...Object.keys(c.windows).map(Number))));
+
+  const retColor = p => p == null ? '#4b5563' : p > 0.3 ? '#22c55e' : p > 0.15 ? '#f59e0b' : '#ef4444';
+
+  el.innerHTML = `
+    <table class="w-full text-xs">
+      <thead><tr class="border-b border-gray-700">
+        <th class="text-left py-2 text-gray-500 whitespace-nowrap pr-3">Cohort</th>
+        <th class="text-right py-2 text-gray-500 whitespace-nowrap pr-3">New Users</th>
+        ${Array.from({length: maxWin}, (_, i) => `<th class="text-center py-2 text-gray-500">${winPrefix}${i+1}</th>`).join('')}
+      </tr></thead>
+      <tbody>
+      ${cohorts.map(c => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
+        <td class="py-1.5 text-gray-300 whitespace-nowrap pr-3">${c.cohort_date || '—'}</td>
+        <td class="py-1.5 text-right text-blue-400 font-semibold whitespace-nowrap pr-3">${fmt(c.new_users)}</td>
+        ${Array.from({length: maxWin}, (_, i) => {
+          const pct = c.windows[i + 1];
+          return `<td class="py-1.5 text-center font-semibold whitespace-nowrap" style="color:${retColor(pct)}">${pct != null ? (pct * 100).toFixed(0) + '%' : '—'}</td>`;
+        }).join('')}
+      </tr>`).join('')}
+      </tbody>
+    </table>`;
+}
+
+// ── Addon Content Panel ───────────────────
+function renderAddon() {
+  const a = allData.addon;
+  if (!a) return;
+
+  // ── KPIs ──
+  document.getElementById('kpi-addon-total-rev').textContent = fmtUSD(a.total_revenue);
+  document.getElementById('kpi-addon-total-ent').textContent = fmt(a.total_entitlements);
+  document.getElementById('kpi-arpu').textContent = a.arpu != null ? '$' + a.arpu.toFixed(2) : '—';
+  document.getElementById('kpi-arppu').textContent = a.arppu != null ? '$' + a.arppu.toFixed(2) : '—';
+
+  // ── Time series (5 tabs with deferred rendering) ──
+  // Tab 1: Entitlements
+  const renderEnt = () => {
+    if (!a.ts_entitlements || !a.ts_entitlements.length) return;
+    const rows = filterByRange(a.ts_entitlements);
+    const c = baseChart('chart-addon-entitlements');
+    if (c) c.setOption(barOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'Entitlements', data: rows.map(r => r.value) },
+    ]));
+  };
+
+  // Tab 2: Bundles
+  const renderBundles = () => {
+    if (!a.ts_bundles || !a.ts_bundles.length) return;
+    const rows = filterByRange(a.ts_bundles);
+    const c = baseChart('chart-addon-bundles');
+    if (c) c.setOption(barOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'Bundles', data: rows.map(r => r.value) },
+    ]));
+  };
+
+  // Tab 3: First-time vs recurring
+  const renderFtRecur = () => {
+    if (!a.ts_first_time_vs_recurring || !a.ts_first_time_vs_recurring.length) return;
+    const rows = filterByRange(a.ts_first_time_vs_recurring);
+    const c = baseChart('chart-addon-first-recurring');
+    if (c) c.setOption(barOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'First-time', data: rows.map(r => r.first_time), stack: 'ft' },
+      { name: 'Recurring', data: rows.map(r => r.recurring), stack: 'ft' },
+    ]));
+  };
+
+  // Tab 4: ARPU
+  const renderArpu = () => {
+    if (!a.ts_arpu || !a.ts_arpu.length) return;
+    const rows = filterByRange(a.ts_arpu);
+    const c = baseChart('chart-addon-arpu');
+    if (c) c.setOption(lineOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'ARPU (USD)', data: rows.map(r => r.value), area: true },
+    ]));
+  };
+
+  // Tab 5: ARPPU
+  const renderArppu = () => {
+    if (!a.ts_arppu || !a.ts_arppu.length) return;
+    const rows = filterByRange(a.ts_arppu);
+    const c = baseChart('chart-addon-arppu');
+    if (c) c.setOption(lineOpts(rows.map(r => shortDate(r.date)), [
+      { name: 'ARPPU (USD)', data: rows.map(r => r.value), area: true },
+    ]));
+  };
+
+  const addonTabs = [
+    ['addon-ts-ent', renderEnt],
+    ['addon-ts-bundles', renderBundles],
+    ['addon-ts-ftrecur', renderFtRecur],
+    ['addon-ts-arpu', renderArpu],
+    ['addon-ts-arppu', renderArppu],
+  ];
+  for (const [tabId, renderFn] of addonTabs) {
+    const tabEl = document.getElementById(tabId);
+    if (tabEl && !tabEl.classList.contains('hidden')) renderFn();
+    else _pendingChartRenders[tabId] = renderFn;
+  }
+
+  // ── Entitlement sources (table) ──
+  if (a.entitlement_sources && a.entitlement_sources.length) {
+    document.getElementById('addon-sources-table').innerHTML = `
+      <table class="w-full text-xs">
+        <thead><tr class="border-b border-gray-700">
+          <th class="text-left py-2 pr-4 text-gray-500">Source</th>
+          <th class="text-right py-2 pr-4 text-gray-500">Revenue (USD)</th>
+          <th class="text-right py-2 text-gray-500">Entitlements</th>
+        </tr></thead>
+        <tbody>
+          ${a.entitlement_sources.map(s => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
+            <td class="py-2 pr-4 text-gray-300">${s.source || '—'}</td>
+            <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(s.revenue)}</td>
+            <td class="py-2 text-right text-blue-400">${fmt(s.entitlements)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  // ── Add-on content items (table) ──
+  if (a.addon_items && a.addon_items.length) {
+    document.getElementById('addon-items-table').innerHTML = `
+      <table class="w-full text-xs">
+        <thead><tr class="border-b border-gray-700">
+          <th class="text-left py-2 pr-4 text-gray-500">Item</th>
+          <th class="text-right py-2 pr-4 text-gray-500">Revenue (USD)</th>
+          <th class="text-right py-2 pr-4 text-gray-500">Entitlements</th>
+          <th class="text-right py-2 text-gray-500">First-time</th>
+        </tr></thead>
+        <tbody>
+          ${a.addon_items.map(item => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
+            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${item.item || '—'}</td>
+            <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(item.revenue)}</td>
+            <td class="py-2 pr-4 text-right text-blue-400">${fmt(item.entitlements)}</td>
+            <td class="py-2 text-right text-purple-400">${fmt(item.first_time)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+}
+
+function renderPanel(name) {
+  if (name === 'overview') renderOverview();
+  else if (name === 'funnel') renderFunnel();
+  else if (name === 'revenue') renderRevenue();
+  else if (name === 'engagement') renderEngagement();
+  else if (name === 'addon') renderAddon();
+}
+
+// ── Load Data ─────────────────────────────
+async function loadAll() {
+  try {
+    // Fetch all weekly snapshots (up to 52 weeks) for each panel
+    const limit = 52;
+    const [overviewRes, funnelEventRes, funnelLastTouchRes, revenueRes, engRes, addonRes] = await Promise.all([
+      fetch(`${API}/panels/${PRODUCT_ID}/overview?limit=${limit}`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/funnel?limit=${limit}&attribution=event+surface`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/funnel?limit=${limit}&attribution=last-touch+surface`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/revenue?limit=${limit}`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/engagement?limit=${limit}`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/addon-content?limit=${limit}`).then(r => r.json()),
+    ]);
+
+    // Store raw weekly snapshots
+    rawData.overview = overviewRes.data || [];
+    rawData.funnelEvent = funnelEventRes.data || [];
+    rawData.funnelLastTouch = funnelLastTouchRes.data || [];
+    rawData.revenue = revenueRes.data || [];
+    rawData.engagement = engRes.data || [];
+    rawData.addon = addonRes.data || [];
+
+    // Build week dropdowns from available data
+    buildWeekDropdowns();
+
+    // Merge snapshots for the default selection (latest week)
+    rebuildMergedData();
+
+    // Update sync time
+    const totalWeeks = availableWeeks.length;
+    const latest = availableWeeks[totalWeeks - 1];
+    document.getElementById('sync-time').textContent =
+      `${totalWeeks} weeks available` + (latest ? ` · latest: ${latest.label}` : '');
+
+    // Render default panel
+    chartsInited['funnel'] = true;
+    renderFunnel();
+
+  } catch (err) {
+    console.error('Failed to load data:', err);
+    document.getElementById('sync-time').textContent = 'API Error — check server';
+  }
+}
+
+window.addEventListener('load', loadAll);
+
+// Handle resize
+window.addEventListener('resize', () => {
+  document.querySelectorAll('[id^="chart-"]').forEach(el => {
+    const inst = echarts.getInstanceByDom(el);
+    if (inst) inst.resize();
+  });
+});
+</script>
+</body>
+</html>

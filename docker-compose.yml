@@ -1,0 +1,23 @@
+services:
+  quest-datalens:
+    build: .
+    container_name: quest-datalens
+    restart: unless-stopped
+    ports:
+      # Host port : Container port — LAN devices access via http://<host-ip>:4001
+      - "4001:4001"
+    volumes:
+      # Persist SQLite DB + cookies + captures across container restarts
+      - ./data:/app/data
+    environment:
+      - NODE_ENV=production
+      - DOCKER=true
+      - PORT=4001
+      - DB_PATH=/app/data/datalens.sqlite
+      - COOKIES_PATH=/app/data/cookies.json
+      - SCREENSHOTS_DIR=/app/data/screenshots
+      - SCRAPER_CAPTURE_DIR=/app/data/captures
+      - SCRAPER_HEADLESS=true
+      # Meta credentials — set in .env file or override here
+      - META_EMAIL=${META_EMAIL:-}
+      - META_PASSWORD=${META_PASSWORD:-}

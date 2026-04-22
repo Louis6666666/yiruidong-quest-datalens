@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@config/*": ["dist/config/*"],
+      "@models/*": ["dist/models/*"],
+      "@routes/*": ["dist/routes/*"],
+      "@services/*": ["dist/services/*"],
+      "@scraper/*": ["dist/scraper/*"],
+      "@workers/*": ["dist/workers/*"],
+      "@workers": ["dist/workers"]
+    }
+  }
+}

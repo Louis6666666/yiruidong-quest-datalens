@@ -20,7 +20,7 @@ export const EngagementScraper: PanelScraper = {
 
     try {
       const range = getAnalyticsDateRange(options.dateRange);
-      const downloads = await downloadEngagementCsvs(page, product, options.dateRange);
+      const result = await downloadEngagementCsvs(page, product, options.dateRange);
       return {
         panel: 'engagement',
         success: true,
@@ -28,7 +28,8 @@ export const EngagementScraper: PanelScraper = {
           product_id: product.id,
           snapshot_date: range.snapshotDate,
           period_days: range.periodDays,
-          ...mapEngagementCsv(downloads),
+          ...mapEngagementCsv(result.downloads),
+          kpis: result.kpis,
         },
         duration_ms: Date.now() - start,
       };

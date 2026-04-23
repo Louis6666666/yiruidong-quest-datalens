@@ -13,6 +13,19 @@ export interface CsvDownload {
   header?: string;
 }
 
+/** KPI value scraped from a chart section's DOM */
+export interface ChartKpi {
+  label: string;
+  value: string;
+  numeric?: number;
+}
+
+/** Result from a panel download: CSVs + KPI values */
+export interface PanelDownloadResult {
+  downloads: CsvDownload[];
+  kpis: ChartKpi[];
+}
+
 export interface AnalyticsDateRange {
   /** Inclusive start date, YYYY-MM-DD. */
   startDate: string;
@@ -107,8 +120,9 @@ export async function downloadFunnelCsvs(
     dateRange?: AnalyticsDateRangeInput;
     attribution?: FunnelAttribution;
   } = {},
-): Promise<CsvDownload[]> {
+): Promise<PanelDownloadResult> {
   const downloads: CsvDownload[] = [];
+  const kpis: ChartKpi[] = [];
   const attribution = options.attribution ?? 'last-touch surface';
   const range = getAnalyticsDateRange(options.dateRange);
   const sd = range.snapshotDate;
@@ -132,85 +146,117 @@ export async function downloadFunnelCsvs(
   await downloadButton(page, 3, 'funnel_conversion_time_series_wishlist_90d', downloads, sd);
 
   await downloadButton(page, 4, 'funnel_wishlist_time_series', downloads, sd);
-  return downloads;
+  return { downloads, kpis };
 }
 
 export async function downloadRevenueCsvs(
   page: Page,
   product: Product,
   dateRange?: AnalyticsDateRangeInput,
-): Promise<CsvDownload[]> {
+): Promise<PanelDownloadResult> {
   const downloads: CsvDownload[] = [];
+  const kpis: ChartKpi[] = [];
   const range = getAnalyticsDateRange(dateRange);
   const sd = range.snapshotDate;
   await openAnalyticsPanel(page, product, 'revenue', dateRange);
 
-  // 1. Total revenue
+  // 1. Total revenue — KPI + CSV
+  const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
+  if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
   await downloadButton(page, 0, 'revenue_total_revenue', downloads, sd);
-  // 2. App entitlements
+
+  // 2. App entitlements — KPI + CSV
+  const kpiAppEnt = await scrapeChartKpi(page, 1, 'revenue_app_entitlements');
+  if (kpiAppEnt) kpis.push(kpiAppEnt);
   await downloadButton(page, 1, 'revenue_app_entitlements', downloads, sd);
 
-  // 3. Add-on content revenue — Tab ① Revenue (USD)
+  // 3. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
+  const kpiAddonUsd = await scrapeChartKpi(page, 2, 'revenue_addon_revenue_usd');
+  if (kpiAddonUsd) kpis.push(kpiAddonUsd);
   await downloadButton(page, 2, 'revenue_addon_revenue_usd', downloads, sd);
 
-  // 3. Add-on content revenue — Tab ② Entitlements
+  // 3. Add-on content revenue — Tab ② Entitlements — KPI + CSV
   await clickTab(page, 'Entitlements');
+  const kpiAddonEnt = await scrapeChartKpi(page, 2, 'revenue_addon_entitlements');
+  if (kpiAddonEnt) kpis.push(kpiAddonEnt);
   await downloadButton(page, 2, 'revenue_addon_entitlements', downloads, sd);
 
-  // 4. Add-on content revenue by item
+  // 4. Add-on content revenue by item (table, no KPI)
   await downloadButton(page, 3, 'revenue_addon_items', downloads, sd);
 
-  return downloads;
+  return { downloads, kpis };
 }
 
 export async function downloadAddonContentCsvs(
   page: Page,
   product: Product,
   dateRange?: AnalyticsDateRangeInput,
-): Promise<CsvDownload[]> {
+): Promise<PanelDownloadResult> {
   const downloads: CsvDownload[] = [];
+  const kpis: ChartKpi[] = [];
   const range = getAnalyticsDateRange(dateRange);
   const sd = range.snapshotDate;
   await openAnalyticsPanel(page, product, 'add-on-content', dateRange);
 
+  // Time series tabs — each has a KPI in the top-left that changes with tab
   for (const tab of ['Entitlements', 'Bundles', 'First-time vs recurring', 'ARPU', 'ARPPU']) {
     await clickTab(page, tab);
+    const kpi = await scrapeChartKpi(page, 0, `addon_kpi_${slug(tab)}`);
+    if (kpi) kpis.push(kpi);
     await downloadButton(page, 0, `addon_time_series_${slug(tab)}`, downloads, sd);
   }
 
   await downloadButton(page, 1, 'addon_entitlement_sources', downloads, sd);
   await downloadButton(page, 2, 'addon_items', downloads, sd);
-  return downloads;
+  return { downloads, kpis };
 }
 
 export async function downloadEngagementCsvs(
   page: Page,
   product: Product,
   dateRange?: AnalyticsDateRangeInput,
-): Promise<CsvDownload[]> {
+): Promise<PanelDownloadResult> {
   const downloads: CsvDownload[] = [];
+  const kpis: ChartKpi[] = [];
   const range = getAnalyticsDateRange(dateRange);
   const sd = range.snapshotDate;
   await openAnalyticsPanel(page, product, 'user-engagement', dateRange);
 
+  // Active users — KPI + CSV
+  const kpiActiveUsers = await scrapeChartKpi(page, 0, 'engagement_kpi_active_users');
+  if (kpiActiveUsers) kpis.push(kpiActiveUsers);
   await downloadButton(page, 0, 'engagement_active_users_daily', downloads, sd);
 
+  // Growth accounting — KPI changes with each dropdown combo
   await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'New users');
+  const kpiNewUsers = await scrapeChartKpi(page, 1, 'engagement_kpi_growth_new_users');
+  if (kpiNewUsers) kpis.push(kpiNewUsers);
   await downloadButton(page, 1, 'engagement_growth_new_users_previous_30_days', downloads, sd);
 
   for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
     await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Retained users');
     await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
+    const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_retained_${slug(timeframe)}`);
+    if (kpi) kpis.push(kpi);
     await downloadButton(page, 1, `engagement_growth_retained_users_${slug(timeframe)}`, downloads, sd);
   }
 
   for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
     await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Resurrected users');
     await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
+    const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_resurrected_${slug(timeframe)}`);
+    if (kpi) kpis.push(kpi);
     await downloadButton(page, 1, `engagement_growth_resurrected_users_${slug(timeframe)}`, downloads, sd);
   }
 
+  // Avg time per user — KPI + CSV
+  const kpiTimeUser = await scrapeChartKpi(page, 2, 'engagement_kpi_avg_time_per_user');
+  if (kpiTimeUser) kpis.push(kpiTimeUser);
   await downloadButton(page, 2, 'engagement_average_time_spent_per_user', downloads, sd);
+
+  // Avg time per session — KPI + CSV
+  const kpiTimeSession = await scrapeChartKpi(page, 3, 'engagement_kpi_avg_time_per_session');
+  if (kpiTimeSession) kpis.push(kpiTimeSession);
   await downloadButton(page, 3, 'engagement_average_time_spent_per_session', downloads, sd);
 
   // Scroll retention section into view before interacting with its comboboxes
@@ -230,7 +276,7 @@ export async function downloadEngagementCsvs(
     }
   }
 
-  return downloads;
+  return { downloads, kpis };
 }
 
 export async function setFunnelAttribution(
@@ -267,6 +313,167 @@ export async function setComboboxByText(page: Page, currentPattern: RegExp, opti
   }
 
   await page.waitForTimeout(2000);
+}
+
+/**
+ * Scrape the KPI value displayed in a chart section's top-left corner.
+ *
+ * Strategy: find the nth "Download CSV" button, walk up to its chart section
+ * container, then look for the prominent KPI text (usually a large number
+ * displayed above the chart).
+ *
+ * Meta's analytics page structure per chart section:
+ *   <section>
+ *     <header>  ← title + KPI number
+ *     <chart>
+ *     <button "Download CSV">
+ *   </section>
+ */
+export async function scrapeChartKpi(page: Page, buttonIndex: number, label: string): Promise<ChartKpi | undefined> {
+  try {
+    const kpiText = await page.evaluate((idx: number) => {
+      const buttons = Array.from(document.querySelectorAll('[role=button]'))
+        .filter(el => el.textContent?.includes('Download CSV'));
+      const btn = buttons[idx];
+      if (!btn) return null;
+
+      // Walk up to find the chart section container.
+      let section: HTMLElement | null = btn as HTMLElement;
+      for (let i = 0; i < 10; i++) {
+        section = section.parentElement;
+        if (!section) break;
+        const rect = section.getBoundingClientRect();
+        if (rect.height > 200) break;
+      }
+      if (!section) return null;
+
+      const sectionRect = section.getBoundingClientRect();
+
+      // Strategy: find all elements in the top portion of the section,
+      // check their innerText for KPI patterns, pick the one with the largest font.
+      //
+      // Meta KPI formats (from the page):
+      //   "$1,234.56 USD"          — number between $ and USD
+      //   "2,000 Entitlements"     — number before a keyword
+      //   "41.63 Minutes"          — number before Minutes
+      //   "$0.23 Average revenue per user (USD)" — $ + small number + description
+      //
+      // The KPI number is always the largest-font element in the section header.
+
+      const candidates: { text: string; numeric: string; top: number; fontSize: number }[] = [];
+
+      // Walk all elements (not just text nodes) to capture composite text
+      const allElements = section.querySelectorAll('*');
+      for (let i = 0; i < allElements.length; i++) {
+        const el = allElements[i] as HTMLElement;
+        const style = window.getComputedStyle(el);
+        const fontSize = parseFloat(style.fontSize) || 0;
+
+        // Only look at elements with substantial font size (likely KPI, not labels)
+        if (fontSize < 16) continue;
+
+        const rect = el.getBoundingClientRect();
+        // Only top 40% of section
+        const relativeTop = (rect.top - sectionRect.top) / sectionRect.height;
+        if (relativeTop > 0.4) continue;
+
+        // Prefer direct child text nodes to avoid picking up nested percentage text,
+        // but fall back to full textContent when direct text is empty (KPI wrapped in spans).
+        let kpiText = Array.from(el.childNodes)
+          .filter(n => n.nodeType === Node.TEXT_NODE)
+          .map(n => (n.textContent ?? '').trim())
+          .join('')
+          .trim();
+
+        if (!kpiText) {
+          // Fallback: use full text, but only first line to avoid picking up sub-elements
+          const full = (el.textContent ?? '').trim();
+          const firstLine = full.split('\n')[0].trim();
+          kpiText = firstLine;
+        }
+
+        if (!kpiText) continue;
+        // Skip percentage values
+        if (kpiText.includes('%')) continue;
+
+        // Try to extract a numeric KPI from the text:
+        // Pattern 1: "$1,234.56" or "$0.23" (monetary, possibly with $ as part of text)
+        // Pattern 2: "1,234" or "5678" (plain count)
+        // Pattern 3: "41.63" (decimal number, often followed by "Minutes" in a sibling)
+        let numericMatch: string | null = null;
+
+        // Check for monetary: "$1,234.56" or "$0.23" possibly followed by "USD" or description
+        const moneyMatch = kpiText.match(/\$([\d,]+(?:\.\d+)?)/);
+        if (moneyMatch) {
+          numericMatch = '$' + moneyMatch[1];
+        }
+
+        // Check for "XX.XX Minutes" pattern
+        if (!numericMatch) {
+          const minMatch = kpiText.match(/^([\d,.]+)\s*min(?:utes?)?/i);
+          if (minMatch) numericMatch = minMatch[0].trim();
+        }
+
+        // Check for number at start followed by a keyword:
+        // "2,000 Entitlements" | "1,750 New users" | "4,000 Users"
+        if (!numericMatch) {
+          const leadingNum = kpiText.match(/^([\d,]+(?:\.\d+)?)\s+[A-Za-z]/);
+          if (leadingNum) numericMatch = leadingNum[1];
+        }
+
+        // Check for pure numeric text (no surrounding text)
+        if (!numericMatch) {
+          const numMatch = kpiText.match(/^([\d,]+(?:\.\d+)?)$/);
+          if (numMatch) numericMatch = numMatch[1];
+        }
+
+        if (!numericMatch) continue;
+
+        candidates.push({ text: kpiText, numeric: numericMatch, top: rect.top, fontSize });
+      }
+
+      if (candidates.length === 0) return null;
+
+      // Primary: largest font; Secondary: closest to top
+      candidates.sort((a, b) => b.fontSize - a.fontSize || a.top - b.top);
+      return candidates[0].text;
+    }, buttonIndex);
+
+    if (!kpiText) {
+      logger.debug(`[kpi] No KPI found for "${label}" (button #${buttonIndex})`);
+      return undefined;
+    }
+
+    const numeric = parseKpiNumeric(kpiText);
+    logger.info(`[kpi] "${label}": ${kpiText}${numeric !== undefined ? ` (${numeric})` : ''}`);
+    return { label, value: kpiText, numeric };
+  } catch (err) {
+    logger.warn(`[kpi] Scrape failed for "${label}" (button #${buttonIndex}): ${err instanceof Error ? err.message : err}`);
+    return undefined;
+  }
+}
+
+/** Parse a KPI display string into a numeric value */
+function parseKpiNumeric(text: string): number | undefined {
+  // "41.63 Minutes" → 41.63
+  const minMatch = text.match(/^([\d,.]+)\s*min(?:utes?)?/i);
+  if (minMatch) {
+    const v = Number(minMatch[1].replace(/,/g, ''));
+    return Number.isFinite(v) ? v : undefined;
+  }
+  // "$5,678 USD" or "$0.49 Average..." → extract number after $
+  const moneyMatch = text.match(/\$([\d,]+(?:\.\d+)?)/);
+  if (moneyMatch) {
+    const v = Number(moneyMatch[1].replace(/,/g, ''));
+    return Number.isFinite(v) ? v : undefined;
+  }
+  // "6,509 Entitlements" or "199 First-time entitlements" → leading number
+  const leadingMatch = text.match(/^([\d,]+(?:\.\d+)?)/);
+  if (leadingMatch) {
+    const v = Number(leadingMatch[1].replace(/,/g, ''));
+    return Number.isFinite(v) ? v : undefined;
+  }
+  return undefined;
 }
 
 async function downloadAllVisible(page: Page, prefix: string, downloads: CsvDownload[], snapshotDate?: string): Promise<void> {

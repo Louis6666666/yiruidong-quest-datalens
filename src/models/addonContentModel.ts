@@ -11,6 +11,7 @@ function serialize(input: Partial<PanelAddonContentInput>): Record<string, any> 
     ts_arppu: input.ts_arppu ? JSON.stringify(input.ts_arppu) : null,
     entitlement_sources: input.entitlement_sources ? JSON.stringify(input.entitlement_sources) : null,
     addon_items: input.addon_items ? JSON.stringify(input.addon_items) : null,
+    kpis: input.kpis ? JSON.stringify(input.kpis) : null,
   };
 }
 
@@ -24,6 +25,7 @@ function deserialize(row: any): PanelAddonContent {
     ts_arppu: row.ts_arppu ? JSON.parse(row.ts_arppu) : undefined,
     entitlement_sources: row.entitlement_sources ? JSON.parse(row.entitlement_sources) : undefined,
     addon_items: row.addon_items ? JSON.parse(row.addon_items) : undefined,
+    kpis: row.kpis ? JSON.parse(row.kpis) : undefined,
   };
 }
 
@@ -50,13 +52,13 @@ export const AddonContentModel = {
         total_revenue, total_entitlements,
         ts_entitlements, ts_bundles, ts_first_time_vs_recurring,
         arpu, arppu, ts_arpu, ts_arppu,
-        entitlement_sources, addon_items, run_id
+        entitlement_sources, addon_items, kpis, run_id
       ) VALUES (
         @product_id, @snapshot_date, @period_days,
         @total_revenue, @total_entitlements,
         @ts_entitlements, @ts_bundles, @ts_first_time_vs_recurring,
         @arpu, @arppu, @ts_arpu, @ts_arppu,
-        @entitlement_sources, @addon_items, @run_id
+        @entitlement_sources, @addon_items, @kpis, @run_id
       )
       ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
         total_revenue=excluded.total_revenue,
@@ -68,6 +70,7 @@ export const AddonContentModel = {
         ts_arpu=excluded.ts_arpu, ts_arppu=excluded.ts_arppu,
         entitlement_sources=excluded.entitlement_sources,
         addon_items=excluded.addon_items,
+        kpis=excluded.kpis,
         run_id=excluded.run_id
     `).run(data);
   },

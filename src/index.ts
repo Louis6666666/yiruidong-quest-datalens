@@ -6,6 +6,7 @@ import { runMigrations } from '@config/migrate';
 import { closeDb } from '@config/database';
 import { closeBrowser } from '@scraper/browser';
 import { registerAllScrapers } from '@workers/register';
+import { startWeeklyScheduler } from '@workers/scheduler';
 import apiRouter from '@routes/index';
 
 const app = express();
@@ -53,6 +54,9 @@ async function main() {
     registerAllScrapers();
     logger.info('Panel scrapers registered');
 
+    // Start weekly auto-collection scheduler
+    startWeeklyScheduler();
+
     const HOST = '0.0.0.0';
     const server = app.listen(env.PORT, HOST, () => {
       logger.info(`QuestDataLens backend listening on http://${HOST}:${env.PORT}`);
@@ -68,8 +72,10 @@ async function main() {
     });
 
     // Graceful shutdown
+    const { stopWeeklyScheduler } = await import('@workers/scheduler');
     const shutdown = async (signal: string) => {
       logger.info(`${signal} received, shutting down...`);
+      stopWeeklyScheduler();
       server.close(async () => {
         await closeBrowser();
         closeDb();

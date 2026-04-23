@@ -20,7 +20,7 @@ export const RevenueScraper: PanelScraper = {
 
     try {
       const range = getAnalyticsDateRange(options.dateRange);
-      const downloads = await downloadRevenueCsvs(page, product, options.dateRange);
+      const result = await downloadRevenueCsvs(page, product, options.dateRange);
       return {
         panel: 'revenue',
         success: true,
@@ -28,7 +28,8 @@ export const RevenueScraper: PanelScraper = {
           product_id: product.id,
           snapshot_date: range.snapshotDate,
           period_days: range.periodDays,
-          ...mapRevenueCsv(downloads),
+          ...mapRevenueCsv(result.downloads),
+          kpis: result.kpis,
         },
         duration_ms: Date.now() - start,
       };

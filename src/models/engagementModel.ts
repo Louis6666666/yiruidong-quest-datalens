@@ -11,6 +11,7 @@ function serialize(input: Partial<PanelEngagementInput>): Record<string, any> {
     retention_weekly_30d: input.retention_weekly_30d ? JSON.stringify(input.retention_weekly_30d) : null,
     retention_monthly_7d: input.retention_monthly_7d ? JSON.stringify(input.retention_monthly_7d) : null,
     retention_monthly_30d: input.retention_monthly_30d ? JSON.stringify(input.retention_monthly_30d) : null,
+    kpis: input.kpis ? JSON.stringify(input.kpis) : null,
   };
 }
 
@@ -24,6 +25,7 @@ function deserialize(row: any): PanelEngagement {
     retention_weekly_30d: row.retention_weekly_30d ? JSON.parse(row.retention_weekly_30d) : undefined,
     retention_monthly_7d: row.retention_monthly_7d ? JSON.parse(row.retention_monthly_7d) : undefined,
     retention_monthly_30d: row.retention_monthly_30d ? JSON.parse(row.retention_monthly_30d) : undefined,
+    kpis: row.kpis ? JSON.parse(row.kpis) : undefined,
   };
 }
 
@@ -50,13 +52,13 @@ export const EngagementModel = {
         active_users, avg_time_per_user_minutes, avg_time_per_session_minutes,
         ts_active_users, ts_growth, ts_time_spent,
         retention_weekly_7d, retention_weekly_30d, retention_monthly_7d, retention_monthly_30d,
-        run_id
+        kpis, run_id
       ) VALUES (
         @product_id, @snapshot_date, @period_days,
         @active_users, @avg_time_per_user_minutes, @avg_time_per_session_minutes,
         @ts_active_users, @ts_growth, @ts_time_spent,
         @retention_weekly_7d, @retention_weekly_30d, @retention_monthly_7d, @retention_monthly_30d,
-        @run_id
+        @kpis, @run_id
       )
       ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
         active_users=excluded.active_users,
@@ -69,6 +71,7 @@ export const EngagementModel = {
         retention_weekly_30d=excluded.retention_weekly_30d,
         retention_monthly_7d=excluded.retention_monthly_7d,
         retention_monthly_30d=excluded.retention_monthly_30d,
+        kpis=excluded.kpis,
         run_id=excluded.run_id
     `).run(data);
   },

@@ -21,7 +21,7 @@ export const FunnelScraper: PanelScraper = {
     try {
       const range = getAnalyticsDateRange(options.dateRange);
       const attribution = options.funnelAttribution ?? 'last-touch surface';
-      const downloads = await downloadFunnelCsvs(page, product, {
+      const result = await downloadFunnelCsvs(page, product, {
         dateRange: options.dateRange,
         attribution,
       });
@@ -32,7 +32,8 @@ export const FunnelScraper: PanelScraper = {
           product_id: product.id,
           snapshot_date: range.snapshotDate,
           period_days: range.periodDays,
-          ...mapFunnelCsv(downloads, attribution),
+          ...mapFunnelCsv(result.downloads, attribution),
+          kpis: result.kpis,
         },
         duration_ms: Date.now() - start,
       };

@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import { ScrapingWorker } from '@workers/scrapingWorker';
 import { CollectionRunModel } from '@models/collectionRunModel';
 import { logger } from '@config/logger';
+import { runWeeklyCollection, getSchedulerStatus, reloadScheduler } from '@workers/scheduler';
+import { SchedulerConfigModel } from '@models/schedulerConfigModel';
 import type { PanelName } from '../types/panels';
 import type { FunnelAttribution } from '@scraper/analyticsCsvClient';
 import { addDays, formatDate, parseLocalDate } from '@scraper/analyticsCsvClient';
@@ -253,6 +255,58 @@ router.post('/backfill', async (req: Request, res: Response) => {
     logger.error('Backfill error', { message });
     res.status(500).json({ ok: false, error: message });
   }
+});
+
+/**
+ * GET /api/scrape/scheduler
+ * Get the scheduler status and config.
+ */
+router.get('/scheduler', (_req: Request, res: Response) => {
+  res.json({ ok: true, ...getSchedulerStatus() });
+});
+
+/**
+ * PUT /api/scrape/scheduler
+ * Update scheduler configuration.
+ * Body: { enabled?: boolean, mode?: 'weekly'|'daily', day_of_week?: 0-6, hour?: 0-23, minute?: 0-59 }
+ */
+router.put('/scheduler', (req: Request, res: Response) => {
+  try {
+    const { enabled, mode, day_of_week, hour, minute } = req.body;
+    const update: Record<string, any> = {};
+    if (enabled !== undefined) update.enabled = !!enabled;
+    if (mode !== undefined && (mode === 'weekly' || mode === 'daily')) update.mode = mode;
+    if (day_of_week !== undefined && day_of_week >= 0 && day_of_week <= 6) update.day_of_week = day_of_week;
+    if (hour !== undefined && hour >= 0 && hour <= 23) update.hour = hour;
+    if (minute !== undefined && minute >= 0 && minute <= 59) update.minute = minute;
+
+    const config = SchedulerConfigModel.update(update);
+    reloadScheduler();
+    logger.info('[scheduler] Config updated', config);
+    res.json({ ok: true, config, ...getSchedulerStatus() });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
+ * POST /api/scrape/trigger
+ * Manually trigger a collection run for the latest complete week.
+ * Returns immediately; the scrape runs in the background.
+ */
+router.post('/trigger', async (_req: Request, res: Response) => {
+  const status = getSchedulerStatus();
+  if (status.running) {
+    res.json({ ok: false, error: 'A collection run is already in progress' });
+    return;
+  }
+
+  runWeeklyCollection().catch(err => {
+    logger.error('Manual trigger failed', { error: String(err) });
+  });
+
+  res.json({ ok: true, message: 'Collection triggered' });
 });
 
 export default router;

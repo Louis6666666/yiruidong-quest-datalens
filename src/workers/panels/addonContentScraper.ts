@@ -20,7 +20,7 @@ export const AddonContentScraper: PanelScraper = {
 
     try {
       const range = getAnalyticsDateRange(options.dateRange);
-      const downloads = await downloadAddonContentCsvs(page, product, options.dateRange);
+      const result = await downloadAddonContentCsvs(page, product, options.dateRange);
       return {
         panel: 'addon_content',
         success: true,
@@ -28,7 +28,8 @@ export const AddonContentScraper: PanelScraper = {
           product_id: product.id,
           snapshot_date: range.snapshotDate,
           period_days: range.periodDays,
-          ...mapAddonContentCsv(downloads),
+          ...mapAddonContentCsv(result.downloads),
+          kpis: result.kpis,
         },
         duration_ms: Date.now() - start,
       };

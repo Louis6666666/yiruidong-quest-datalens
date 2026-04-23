@@ -5,6 +5,13 @@ export interface TimeSeriesPoint {
   value: number;
 }
 
+/** KPI value scraped from chart section DOM */
+export interface PanelKpi {
+  label: string;
+  value: string;
+  numeric?: number;
+}
+
 // ========== Product ==========
 
 export interface Product {
@@ -183,6 +190,7 @@ export interface PanelRevenue {
   addon_items?: AddonItem[];
   total_refunds?: number;
   ts_refunds?: TimeSeriesPoint[];
+  kpis?: PanelKpi[];
   run_id?: string;
   created_at: string;
 }
@@ -220,6 +228,7 @@ export interface PanelAddonContent {
   ts_arppu?: TimeSeriesPoint[];
   entitlement_sources?: EntitlementSource[];
   addon_items?: AddonItem[];
+  kpis?: PanelKpi[];
   run_id?: string;
   created_at: string;
 }
@@ -276,6 +285,7 @@ export interface PanelEngagement {
   retention_weekly_30d?: RetentionData;
   retention_monthly_7d?: RetentionData;
   retention_monthly_30d?: RetentionData;
+  kpis?: PanelKpi[];
   run_id?: string;
   created_at: string;
 }

@@ -31,6 +31,7 @@ export const EngagementScraper: PanelScraper = {
           ...mapEngagementCsv(result.downloads),
           kpis: result.kpis,
         },
+        downloads: result.downloads,
         duration_ms: Date.now() - start,
       };
     } catch {

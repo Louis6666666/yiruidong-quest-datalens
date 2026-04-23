@@ -12,6 +12,7 @@ import { FunnelModel } from '@models/funnelModel';
 import { RevenueModel } from '@models/revenueModel';
 import { AddonContentModel } from '@models/addonContentModel';
 import { EngagementModel } from '@models/engagementModel';
+import { RawDownloadModel } from '@models/rawDownloadModel';
 import type { PanelScrapeResult } from './types';
 import type { PanelName } from '../types/panels';
 
@@ -31,6 +32,25 @@ export function persistPanelData(result: PanelScrapeResult, runId: string): Pers
   }
 
   try {
+    // Archive raw CSV downloads first (data safety layer)
+    if (result.downloads?.length && result.data) {
+      const now = new Date().toISOString();
+      RawDownloadModel.upsertBatch(
+        result.downloads.map(dl => ({
+          product_id: result.data!.product_id,
+          panel: result.panel,
+          snapshot_date: result.data!.snapshot_date,
+          period_days: result.data!.period_days ?? 7,
+          label: dl.label,
+          filename: dl.filename,
+          content: dl.content,
+          downloaded_at: now,
+          run_id: runId,
+        })),
+      );
+      logger.info(`Archived ${result.downloads.length} raw CSVs for ${result.panel} (${result.data.snapshot_date})`);
+    }
+
     const data = { ...result.data, run_id: runId } as any;
 
     switch (result.panel) {

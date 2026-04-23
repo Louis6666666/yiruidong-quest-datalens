@@ -8,7 +8,7 @@
 
 import type { BrowserContext, Page } from 'playwright';
 import type { PanelName, Product } from '../types/panels';
-import type { AnalyticsDateRangeInput, FunnelAttribution } from '@scraper/analyticsCsvClient';
+import type { AnalyticsDateRangeInput, CsvDownload, FunnelAttribution } from '@scraper/analyticsCsvClient';
 
 /**
  * Raw data extracted from Meta Dashboard for one panel.
@@ -23,6 +23,8 @@ export interface PanelScrapeResult {
   panel: PanelName;
   success: boolean;
   data?: PanelRawData;
+  /** Original CSV downloads for raw archival */
+  downloads?: CsvDownload[];
   error?: string;
   duration_ms?: number;
 }

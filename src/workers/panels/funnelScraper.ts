@@ -35,6 +35,7 @@ export const FunnelScraper: PanelScraper = {
           ...mapFunnelCsv(result.downloads, attribution),
           kpis: result.kpis,
         },
+        downloads: result.downloads,
         duration_ms: Date.now() - start,
       };
     } catch {

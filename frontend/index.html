@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Quest DataLens — Lethal Animal</title>
+  <title>Quest DataLens</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
   <style>
@@ -101,15 +101,24 @@
 <div class="px-6 py-5 border-b border-gray-800">
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-2xl font-bold text-white">Lethal Animal</h1>
-      <div class="flex items-center gap-2 mt-1">
+      <div class="flex items-center gap-3">
+        <h1 class="text-2xl font-bold text-white" id="product-name">Loading...</h1>
+        <select id="product-select" onchange="onProductChange()"
+          class="bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+      </div>
+      <div class="flex items-center gap-2 mt-1" id="product-tags">
         <span class="tag tag-blue">Meta Quest</span>
-        <span class="tag tag-purple">Games</span>
-        <span class="tag tag-green">Released</span>
-    <span class="text-xs text-gray-500 ml-1">v2.06.10</span>
       </div>
     </div>
     <div class="text-right">
+      <!-- Quick Preset Buttons -->
+      <div class="flex items-center gap-1 justify-end mb-1.5">
+        <button onclick="setWeekPreset(4)" id="preset-4w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">4W</button>
+        <button onclick="setWeekPreset(12)" id="preset-12w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">12W</button>
+        <button onclick="setWeekPreset(26)" id="preset-26w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">26W</button>
+        <button onclick="setWeekPreset(52)" id="preset-52w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">52W</button>
+        <button onclick="setWeekPreset('all')" id="preset-all" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">All</button>
+      </div>
       <!-- Week Range Selectors -->
       <div class="flex items-center gap-2 justify-end mb-1">
         <label class="text-xs text-gray-500">From</label>
@@ -117,7 +126,7 @@
         <label class="text-xs text-gray-500">To</label>
         <select id="week-end" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
       </div>
-      <div class="text-sm text-blue-400 font-semibold" id="period-label">—</div>
+      <div class="text-sm text-blue-400 font-semibold" id="period-label">---</div>
       <div class="text-xs text-gray-500 mt-0.5" id="granularity-label">weekly · natural weeks</div>
     </div>
   </div>
@@ -127,9 +136,9 @@
 <div class="px-6 pt-4 pb-0 grid grid-cols-4 md:grid-cols-8 gap-3">
   <button onclick="showPanel('overview')" id="tab-overview" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Overview</button>
   <button onclick="showPanel('funnel')" id="tab-funnel" class="tab-active py-2 rounded-lg text-sm font-medium transition-all text-center">Funnel</button>
-  <button onclick="showPanel('revenue')" id="tab-revenue" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Revenue</button>
+  <button onclick="showPanel('revenue')" id="tab-revenue" class="has-revenue tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Revenue</button>
   <button onclick="showPanel('engagement')" id="tab-engagement" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">User Engagement</button>
-  <button onclick="showPanel('addon')" id="tab-addon" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Add-on Content</button>
+  <button onclick="showPanel('addon')" id="tab-addon" class="has-revenue tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Add-on Content</button>
 </div>
 
 <!-- Main Content -->
@@ -138,34 +147,56 @@
   <!-- ===== OVERVIEW PANEL ===== -->
   <div id="panel-overview" class="hidden">
 
-    <!-- Lifetime Totals -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-      <div class="stat-card p-4">
+    <!-- Lifetime Totals (hidden for free_referral — merged into KPI summary row) -->
+    <div id="overview-lifetime-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="stat-card p-4 paid-only hidden">
+        <div class="text-xs text-gray-500 mb-1">Lifetime App Sales Revenue</div>
+        <div class="text-2xl font-bold text-white" id="kpi-lifetime-app-sales">—</div>
+      </div>
+      <div class="stat-card p-4 has-revenue hidden">
         <div class="text-xs text-gray-500 mb-1">Lifetime Add-on Revenue</div>
         <div class="text-2xl font-bold text-white" id="kpi-lifetime-addon-revenue">—</div>
       </div>
-      <div class="stat-card p-4">
-        <div class="text-xs text-gray-500 mb-1">Lifetime Active Users</div>
-        <div class="text-2xl font-bold text-white" id="kpi-lifetime-active-users">—</div>
+      <div class="stat-card p-4 paid-only hidden">
+        <div class="text-xs text-gray-500 mb-1">Lifetime Copies Sold</div>
+        <div class="text-2xl font-bold text-white" id="kpi-lifetime-copies-sold">—</div>
       </div>
       <div class="stat-card p-4">
         <div class="text-xs text-gray-500 mb-1">Lifetime Installs</div>
         <div class="text-2xl font-bold text-white" id="kpi-lifetime-installs">—</div>
       </div>
+      <div class="stat-card p-4">
+        <div class="text-xs text-gray-500 mb-1">Lifetime Active Users</div>
+        <div class="text-2xl font-bold text-white" id="kpi-lifetime-active-users">—</div>
+      </div>
     </div>
 
-    <!-- Scraped KPI summary (from Revenue / Engagement / Add-on panels) -->
+    <!-- KPI summary (from Revenue / Engagement / Add-on panels) -->
     <div id="overview-kpi-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
 
-    <!-- Charts with integrated period KPIs -->
+    <!-- Charts -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-      <!-- Add-on Revenue -->
-      <div class="card p-4">
+      <!-- App Sales Revenue (paid only) -->
+      <div class="card p-4 paid-only hidden" id="chart-card-overview-app-sales">
+        <div class="flex justify-between items-start mb-3">
+          <div class="text-sm font-semibold text-gray-300">App Sales Revenue</div>
+        </div>
+        <div class="chart-container" id="chart-overview-app-sales"></div>
+      </div>
+      <!-- Add-on Content Revenue -->
+      <div class="card p-4 has-revenue hidden">
         <div class="flex justify-between items-start mb-3">
           <div class="text-sm font-semibold text-gray-300">Add-on Content Revenue</div>
           <div class="text-lg font-bold text-white" id="kpi-period-addon-revenue">—</div>
         </div>
         <div class="chart-container" id="chart-overview-revenue"></div>
+      </div>
+      <!-- Copies Sold (paid only) -->
+      <div class="card p-4 paid-only hidden" id="chart-card-overview-copies-sold">
+        <div class="flex justify-between items-start mb-3">
+          <div class="text-sm font-semibold text-gray-300">Copies Sold</div>
+        </div>
+        <div class="chart-container" id="chart-overview-copies-sold"></div>
       </div>
       <!-- Installs -->
       <div class="card p-4">
@@ -175,9 +206,6 @@
         </div>
         <div class="chart-container" id="chart-overview-installs"></div>
       </div>
-    </div>
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <!-- Active Users -->
       <div class="card p-4">
         <div class="flex justify-between items-start mb-3">
@@ -186,7 +214,7 @@
         </div>
         <div class="chart-container" id="chart-overview-active-users"></div>
       </div>
-      <!-- Average Time Spent -->
+      <!-- Average Time Spent per User -->
       <div class="card p-4">
         <div class="flex justify-between items-start mb-3">
           <div class="text-sm font-semibold text-gray-300">Average Time Spent per User</div>
@@ -344,6 +372,18 @@
       </div>
     </div>
 
+    <!-- Paid: App sales revenue + Copies sold (hidden for free_iap) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only hidden">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">App Sales Revenue</div>
+        <div class="chart-container" id="chart-rev-app-sales"></div>
+      </div>
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Copies Sold</div>
+        <div class="chart-container" id="chart-rev-copies-sold"></div>
+      </div>
+    </div>
+
     <!-- Row 2: App entitlements (grant table) | Revenue by item table -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
@@ -353,6 +393,18 @@
       <div class="card p-4" style="min-height:336px">
         <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content revenue by item</div>
         <div id="revenue-items-table" class="overflow-x-auto"></div>
+      </div>
+    </div>
+
+    <!-- Paid: Refunds + Refunds by reason (hidden for free_iap) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only hidden">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Refunds</div>
+        <div class="chart-container" id="chart-rev-refunds"></div>
+      </div>
+      <div class="card p-4" style="min-height:336px">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Refunds by Reason</div>
+        <div id="revenue-refunds-table" class="overflow-x-auto"></div>
       </div>
     </div>
   </div>
@@ -472,270 +524,24 @@
 </div>
 
 <script>
-const PRODUCT_ID = '23963943953294730';
+let PRODUCT_ID = '23963943953294730';
+let currentProduct = null; // full product object from API
 const API = '/api';
 
 /**
- * allData stores the MERGED view for the current range selection.
- * rawData stores the full arrays from the API (all weekly snapshots).
- * availableWeeks stores sorted [{snapshot_date, label}] for dropdown options.
+ * allData stores the aggregated view for the current range selection (from backend).
+ * availableWeeks stores sorted [{monday, sunday, label}] for dropdown options.
  */
 let allData = {};
-let rawData = {};
 let availableWeeks = []; // sorted oldest→newest
 let chartsInited = {};
 let selectedStartWeek = ''; // snapshot_date of start week
 let selectedEndWeek = '';   // snapshot_date of end week
 let currentFunnelAttribution = 'event surface'; // 'event surface' | 'last-touch surface'
 
-// ── Week-based Data Merging ──────────────────
+// ── Week-based Data Loading ──────────────────
 
-/**
- * Merge N most recent weekly snapshots into a single object.
- * - Time series arrays are concatenated and sorted by date
- * - Scalar KPIs are summed (for counts/revenue) or averaged (for rates/percentages)
- * - The latest snapshot's non-aggregatable fields (like lifetime_*, rating_*) are preserved
- */
-function mergeSnapshots(snapshots, weekCount) {
-  if (!snapshots || !snapshots.length) return null;
-
-  // Sort descending by snapshot_date, take the most recent N weeks
-  const sorted = [...snapshots].sort((a, b) => b.snapshot_date.localeCompare(a.snapshot_date));
-  const selected = weekCount === 'all' ? sorted : sorted.slice(0, weekCount);
-  // Reverse so oldest first (for time series concatenation)
-  const weeks = [...selected].reverse();
-
-  if (!weeks.length) return null;
-  const latest = sorted[0]; // most recent week for non-aggregatable fields
-
-  // Start with a shallow copy of the latest record
-  const merged = { ...latest };
-
-  // Identify time series keys (arrays of objects with .date field)
-  const tsKeys = Object.keys(latest).filter(k => {
-    const v = latest[k];
-    return Array.isArray(v) && v.length > 0 && v[0] && typeof v[0] === 'object' && 'date' in v[0];
-  });
-
-  // Concatenate time series from all selected weeks, deduplicate by composite key
-  // Some series have multiple rows per date (e.g. ts_total_revenue by type, ts_entitlement_grants by grant_reason)
-  for (const key of tsKeys) {
-    const byKey = new Map();
-    for (const week of weeks) {
-      const arr = week[key];
-      if (!Array.isArray(arr)) continue;
-      for (const row of arr) {
-        if (!row.date) continue;
-        // Build composite key: date + type/grant_reason/entitlement_type if present
-        const extra = row.type || row.grant_reason || row['Entitlement type'] || '';
-        const mapKey = row.date + '||' + extra;
-        byKey.set(mapKey, row);
-      }
-    }
-    merged[key] = [...byKey.values()].sort((a, b) => a.date.localeCompare(b.date));
-  }
-
-  // Sum scalar KPI fields across weeks (counts, revenue totals)
-  const sumKeys = [
-    'reach', 'clicks', 'conversions', 'wishlist_adds',
-    'total_revenue', 'addon_revenue', 'total_entitlements',
-    'active_users',
-    'period_addon_revenue', 'period_installs', 'period_active_users',
-  ];
-  for (const key of sumKeys) {
-    if (latest[key] == null) continue;
-    merged[key] = weeks.reduce((sum, w) => sum + (w[key] || 0), 0);
-  }
-
-  // Average rate/percentage fields across weeks
-  const avgKeys = [
-    'avg_time_per_user_minutes', 'avg_time_per_session_minutes',
-    'avg_time_spent_minutes',
-    'arpu', 'arppu',
-  ];
-  for (const key of avgKeys) {
-    if (latest[key] == null) continue;
-    const vals = weeks.map(w => w[key]).filter(v => v != null);
-    merged[key] = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-  }
-
-  // Recalculate funnel rates from summed counts (weighted, not simple average)
-  if (merged.reach && merged.clicks) merged.reach_to_click_rate = merged.clicks / merged.reach;
-  if (merged.clicks && merged.conversions) merged.click_to_conversion_rate = merged.conversions / merged.clicks;
-  if (merged.reach && merged.conversions) merged.reach_to_conversion_rate = merged.conversions / merged.reach;
-
-  // Merge array-of-objects that are NOT time series (like surface_totals, addon_items)
-  // Use latest week's values since these are period totals per week
-  const arrayMergeKeys = ['surface_totals', 'addon_items', 'entitlement_sources'];
-  for (const key of arrayMergeKeys) {
-    if (!Array.isArray(latest[key])) continue;
-    if (weekCount === 1 || weeks.length === 1) {
-      merged[key] = latest[key];
-    } else {
-      merged[key] = aggregateArrayItems(weeks, key);
-    }
-  }
-  // surface_rates: recalculate from aggregated surface_totals (don't sum rates)
-  if (Array.isArray(merged.surface_totals)) {
-    merged.surface_rates = merged.surface_totals.map(s => ({
-      surface: s.surface,
-      reach_to_click: s.reach ? s.clicks / s.reach : 0,
-      click_to_conversion: s.clicks ? s.conversions / s.clicks : 0,
-    }));
-  }
-
-  // Merge wishlist scalar totals
-  const wishlistSumKeys = ['active_wishlists', 'wishlist_additions', 'wishlist_purchases', 'wishlist_deletions'];
-  for (const key of wishlistSumKeys) {
-    if (latest[key] == null) continue;
-    // active_wishlists: use latest value, not sum
-    if (key === 'active_wishlists') {
-      merged[key] = latest[key];
-    } else {
-      merged[key] = weeks.reduce((sum, w) => sum + (w[key] || 0), 0);
-    }
-  }
-
-  // Merge rating data: sum counts across weeks, recalculate percentages
-  const ratingCountKeys = ['rating_5_count', 'rating_4_count', 'rating_3_count', 'rating_2_count', 'rating_1_count'];
-  const summedCounts = {};
-  let totalRatingCount = 0;
-  for (const key of ratingCountKeys) {
-    const sum = weeks.reduce((s, w) => s + (w[key] || 0), 0);
-    summedCounts[key] = sum;
-    merged[key] = sum;
-    totalRatingCount += sum;
-  }
-  merged.rating_count = totalRatingCount;
-
-  // Recalculate percentages from summed counts
-  if (totalRatingCount > 0) {
-    merged.rating_5 = +(summedCounts.rating_5_count / totalRatingCount * 100).toFixed(1);
-    merged.rating_4 = +(summedCounts.rating_4_count / totalRatingCount * 100).toFixed(1);
-    merged.rating_3 = +(summedCounts.rating_3_count / totalRatingCount * 100).toFixed(1);
-    merged.rating_2 = +(summedCounts.rating_2_count / totalRatingCount * 100).toFixed(1);
-    merged.rating_1 = +(summedCounts.rating_1_count / totalRatingCount * 100).toFixed(1);
-  }
-
-  // Weighted average rating from summed counts
-  if (totalRatingCount > 0) {
-    merged.rating_avg = +(
-      (summedCounts.rating_5_count * 5 +
-       summedCounts.rating_4_count * 4 +
-       summedCounts.rating_3_count * 3 +
-       summedCounts.rating_2_count * 2 +
-       summedCounts.rating_1_count * 1) / totalRatingCount
-    ).toFixed(1);
-  }
-
-  // KPIs: aggregate across selected weeks
-  merged.kpis = aggregateKpis(weeks);
-
-  merged._weekCount = weeks.length;
-  merged._startDate = weeks[0]?.snapshot_date;
-  merged._endDate = latest.snapshot_date;
-  return merged;
-}
-
-/** Aggregate array items (surface_totals, addon_items) across weeks by name key */
-function aggregateArrayItems(weeks, key) {
-  const nameKey = key === 'surface_totals' || key === 'surface_rates' ? 'surface'
-    : key === 'addon_items' ? 'item' : 'source';
-  const byName = new Map();
-  for (const week of weeks) {
-    const arr = week[key];
-    if (!Array.isArray(arr)) continue;
-    for (const row of arr) {
-      const name = row[nameKey];
-      if (!name) continue;
-      if (!byName.has(name)) { byName.set(name, { ...row }); continue; }
-      const existing = byName.get(name);
-      for (const [k, v] of Object.entries(row)) {
-        if (typeof v === 'number') existing[k] = (existing[k] || 0) + v;
-      }
-    }
-  }
-  return [...byName.values()];
-}
-
-/**
- * Aggregate KPI values across multiple weekly snapshots.
- * - Sum: revenue, entitlement counts, user growth counts
- * - Average: ARPU, ARPPU, avg time per user/session
- * - Latest: active users (snapshot metric, not cumulative)
- */
-function aggregateKpis(weeks) {
-  // Collect all snapshots that have kpis
-  const withKpis = weeks.filter(w => w.kpis && w.kpis.length);
-  if (!withKpis.length) return undefined;
-  if (withKpis.length === 1) return withKpis[0].kpis;
-
-  // KPI aggregation rules by label pattern
-  const AVG_LABELS = ['arpu', 'arppu', 'avg_time'];
-  const LATEST_LABELS = ['active_users'];
-
-  function getAggMode(label) {
-    const l = label.toLowerCase();
-    if (LATEST_LABELS.some(p => l.includes(p))) return 'latest';
-    if (AVG_LABELS.some(p => l.includes(p))) return 'avg';
-    return 'sum';
-  }
-
-  // Group by label
-  const byLabel = new Map();
-  for (const week of withKpis) {
-    for (const kpi of week.kpis) {
-      if (!byLabel.has(kpi.label)) byLabel.set(kpi.label, []);
-      byLabel.get(kpi.label).push(kpi);
-    }
-  }
-
-  const result = [];
-  for (const [label, entries] of byLabel) {
-    const mode = getAggMode(label);
-    const numerics = entries.map(e => e.numeric).filter(n => n != null);
-    const latest = entries[entries.length - 1];
-
-    if (!numerics.length) {
-      // No numeric data — use latest value
-      result.push({ ...latest });
-      continue;
-    }
-
-    let aggValue;
-    if (mode === 'latest') {
-      aggValue = numerics[numerics.length - 1];
-    } else if (mode === 'avg') {
-      aggValue = numerics.reduce((a, b) => a + b, 0) / numerics.length;
-    } else {
-      aggValue = numerics.reduce((a, b) => a + b, 0);
-    }
-
-    // Re-format display value based on original format
-    const origValue = latest.value;
-    let displayValue;
-    if (origValue.includes('$')) {
-      // Money format: "$X,XXX.XX ..."
-      const suffix = origValue.replace(/^\$[\d,.]+\s*/, '');
-      displayValue = '$' + aggValue.toLocaleString('en-US', {
-        minimumFractionDigits: aggValue % 1 ? 2 : 0,
-        maximumFractionDigits: 2,
-      }) + (suffix ? ' ' + suffix : '');
-    } else if (/min(?:utes?)?/i.test(origValue)) {
-      // Time format: "XX.XX Minutes"
-      displayValue = aggValue.toFixed(2) + ' Minutes';
-    } else {
-      // Count format: "X,XXX Label"
-      const suffix = origValue.replace(/^[\d,.]+\s*/, '');
-      displayValue = Math.round(aggValue).toLocaleString('en-US') + (suffix ? ' ' + suffix : '');
-    }
-
-    result.push({ label, value: displayValue, numeric: aggValue });
-  }
-  return result;
-}
-
-/** No-op filter — data is already scoped by mergeSnapshots */
+/** Passthrough — data is already aggregated by the backend */
 function filterByRange(rows) {
   if (!rows || !rows.length) return [];
   return rows;
@@ -785,25 +591,16 @@ function getWeekSunday(dateStr) {
   return localDateStr(mon);
 }
 
-/** Build week dropdown options from all available weekly snapshots */
-function buildWeekDropdowns() {
-  // Collect all unique snapshot_dates across all panels
-  const allDates = [];
-  for (const panel of ['overview', 'funnelEvent', 'funnelLastTouch', 'revenue', 'engagement', 'addon']) {
-    (rawData[panel] || []).forEach(r => allDates.push(r.snapshot_date));
-  }
-
-  // Group by natural week (Mon–Sun) using the Monday as the canonical key
-  const weekMap = new Map(); // monday -> { monday, sunday }
-  for (const sd of allDates) {
+/** Build week dropdown options from /weeks API response, grouped by year */
+function buildWeekDropdowns(weekDates) {
+  const weekMap = new Map();
+  for (const sd of weekDates) {
     const monday = getWeekMonday(sd);
     if (!weekMap.has(monday)) {
-      const sunday = getWeekSunday(sd);
-      weekMap.set(monday, { monday, sunday });
+      weekMap.set(monday, { monday, sunday: getWeekSunday(sd) });
     }
   }
 
-  // Only show fully completed weeks (whose Sunday has already passed)
   const todayStr = localDateStr(new Date());
   const currentMonday = getWeekMonday(todayStr);
   const lastCompletedSunday = localDateStr((() => {
@@ -812,30 +609,86 @@ function buildWeekDropdowns() {
     return d;
   })());
 
-  // Sort oldest → newest by Monday, exclude current incomplete week
   availableWeeks = [...weekMap.values()]
     .filter(w => w.sunday <= lastCompletedSunday)
     .sort((a, b) => a.monday.localeCompare(b.monday)).map(w => {
     const mon = new Date(w.monday + 'T00:00:00');
     const sun = new Date(w.sunday + 'T00:00:00');
     const fmtD = d => d.toLocaleDateString('en', { month: 'short', day: 'numeric' });
-    return { monday: w.monday, sunday: w.sunday, label: `${fmtD(mon)} – ${fmtD(sun)}` };
+    const year = mon.getFullYear();
+    return { monday: w.monday, sunday: w.sunday, year, label: `${fmtD(mon)} – ${fmtD(sun)}` };
   });
+
+  // Group by year for <optgroup>
+  const byYear = new Map();
+  for (const w of availableWeeks) {
+    if (!byYear.has(w.year)) byYear.set(w.year, []);
+    byYear.get(w.year).push(w);
+  }
+
+  let optionsHtml = '';
+  for (const [year, weeks] of byYear) {
+    optionsHtml += `<optgroup label="${year}">`;
+    for (const w of weeks) {
+      optionsHtml += `<option value="${w.monday}">${w.label}</option>`;
+    }
+    optionsHtml += '</optgroup>';
+  }
 
   const startEl = document.getElementById('week-start');
   const endEl = document.getElementById('week-end');
-  const optionsHtml = availableWeeks.map(w =>
-    `<option value="${w.monday}">${w.label}</option>`
-  ).join('');
   startEl.innerHTML = optionsHtml;
   endEl.innerHTML = optionsHtml;
 
-  // Default: latest week selected for both start and end
   if (availableWeeks.length > 0) {
     selectedStartWeek = availableWeeks[availableWeeks.length - 1].monday;
     selectedEndWeek = availableWeeks[availableWeeks.length - 1].monday;
     startEl.value = selectedStartWeek;
     endEl.value = selectedEndWeek;
+  }
+
+  updatePresetHighlight();
+}
+
+/** Quick preset: select the last N weeks, or 'all' */
+function setWeekPreset(n) {
+  if (!availableWeeks.length) return;
+  const endIdx = availableWeeks.length - 1;
+  let startIdx;
+  if (n === 'all') {
+    startIdx = 0;
+  } else {
+    startIdx = Math.max(0, endIdx - n + 1);
+  }
+
+  selectedStartWeek = availableWeeks[startIdx].monday;
+  selectedEndWeek = availableWeeks[endIdx].monday;
+
+  document.getElementById('week-start').value = selectedStartWeek;
+  document.getElementById('week-end').value = selectedEndWeek;
+
+  updatePresetHighlight();
+  fetchAggregatedData();
+}
+
+/** Highlight the active preset button (if selection matches one) */
+function updatePresetHighlight() {
+  const presets = [4, 12, 26, 52, 'all'];
+  const endIdx = availableWeeks.length - 1;
+  if (endIdx < 0) return;
+
+  const startIdx = availableWeeks.findIndex(w => w.monday === selectedStartWeek);
+  const selectedCount = endIdx - startIdx + 1;
+
+  for (const p of presets) {
+    const btn = document.getElementById(`preset-${p}w` || `preset-${p}`);
+    const el = document.getElementById(p === 'all' ? 'preset-all' : `preset-${p}w`);
+    if (!el) continue;
+    const expected = p === 'all' ? availableWeeks.length : Math.min(p, availableWeeks.length);
+    const isActive = selectedCount === expected && selectedEndWeek === availableWeeks[endIdx].monday;
+    el.className = isActive
+      ? 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all'
+      : 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
   }
 }
 
@@ -846,53 +699,59 @@ function onWeekRangeChange() {
   selectedStartWeek = startEl.value;
   selectedEndWeek = endEl.value;
 
-  // Ensure start <= end
   if (selectedStartWeek > selectedEndWeek) {
     selectedEndWeek = selectedStartWeek;
     endEl.value = selectedEndWeek;
   }
 
-  rebuildMergedData();
+  updatePresetHighlight();
+  fetchAggregatedData();
 }
 
-/** Rebuild merged data from raw snapshots based on selected week range */
-function rebuildMergedData() {
-  // Compute the full date range: from start week's Monday to end week's Sunday
-  const rangeStart = selectedStartWeek; // already a Monday
+/** Compute the date range for the current week selection */
+function getSelectedDateRange() {
   const rangeEndWeek = availableWeeks.find(w => w.monday === selectedEndWeek);
   const rangeEnd = rangeEndWeek ? rangeEndWeek.sunday : getWeekSunday(selectedEndWeek);
+  return { startDate: selectedStartWeek, endDate: rangeEnd };
+}
 
-  const filterMerge = snapshots => {
-    if (!snapshots || !snapshots.length) return null;
-    const inRange = snapshots.filter(s =>
-      s.snapshot_date >= rangeStart && s.snapshot_date <= rangeEnd
-    );
-    return mergeSnapshots(inRange, 'all');
-  };
+/** Fetch backend-aggregated data for the selected date range and re-render */
+async function fetchAggregatedData() {
+  const { startDate, endDate } = getSelectedDateRange();
+  const qs = `startDate=${startDate}&endDate=${endDate}`;
+  const hasRevenue = !currentProduct || currentProduct.product_type !== 'free_referral';
 
-  allData.overview = filterMerge(rawData.overview);
-  // Funnel: merge based on current attribution selection
-  const funnelRaw = currentFunnelAttribution === 'last-touch surface'
-    ? rawData.funnelLastTouch : rawData.funnelEvent;
-  allData.funnel = filterMerge(funnelRaw);
-  allData.revenue = filterMerge(rawData.revenue);
-  allData.engagement = filterMerge(rawData.engagement);
-  allData.addon = filterMerge(rawData.addon);
+  try {
+    const fetches = [
+      fetch(`${API}/panels/${PRODUCT_ID}/overview?${qs}`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/funnel?${qs}&attribution=${encodeURIComponent(currentFunnelAttribution)}`).then(r => r.json()),
+      hasRevenue ? fetch(`${API}/panels/${PRODUCT_ID}/revenue?${qs}`).then(r => r.json()) : Promise.resolve({ data: [] }),
+      fetch(`${API}/panels/${PRODUCT_ID}/engagement?${qs}`).then(r => r.json()),
+      hasRevenue ? fetch(`${API}/panels/${PRODUCT_ID}/addon-content?${qs}`).then(r => r.json()) : Promise.resolve({ data: [] }),
+    ];
+    const [overviewRes, funnelRes, revenueRes, engRes, addonRes] = await Promise.all(fetches);
 
-  updatePeriodHeader();
+    allData.overview = (overviewRes.data || [])[0] || null;
+    allData.funnel = (funnelRes.data || [])[0] || null;
+    allData.revenue = (revenueRes.data || [])[0] || null;
+    allData.engagement = (engRes.data || [])[0] || null;
+    allData.addon = (addonRes.data || [])[0] || null;
 
-  // Force re-render all initialized panels
-  for (const name of Object.keys(chartsInited)) {
-    if (chartsInited[name]) {
-      renderPanel(name);
+    updatePeriodHeader();
+
+    for (const name of Object.keys(chartsInited)) {
+      if (chartsInited[name]) {
+        renderPanel(name);
+      }
     }
+  } catch (err) {
+    console.error('Failed to fetch aggregated data:', err);
   }
 }
 
-/** Switch funnel attribution and re-render */
-function setFunnelAttribution(attr) {
+/** Switch funnel attribution and re-fetch from backend */
+async function setFunnelAttribution(attr) {
   currentFunnelAttribution = attr;
-  // Update button styles
   const eventBtn = document.getElementById('attr-event');
   const ltBtn = document.getElementById('attr-last-touch');
   if (attr === 'event surface') {
@@ -902,15 +761,14 @@ function setFunnelAttribution(attr) {
     eventBtn.className = 'tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all';
     ltBtn.className = 'tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all';
   }
-  // Re-merge funnel data and re-render
-  const funnelRaw = attr === 'last-touch surface' ? rawData.funnelLastTouch : rawData.funnelEvent;
-  const rangeEndWeek = availableWeeks.find(w => w.monday === selectedEndWeek);
-  const rangeEnd = rangeEndWeek ? rangeEndWeek.sunday : getWeekSunday(selectedEndWeek);
-  const inRange = (funnelRaw || []).filter(s =>
-    s.snapshot_date >= selectedStartWeek && s.snapshot_date <= rangeEnd
-  );
-  allData.funnel = inRange.length ? mergeSnapshots(inRange, 'all') : null;
-  renderFunnel();
+  const { startDate, endDate } = getSelectedDateRange();
+  try {
+    const res = await fetch(`${API}/panels/${PRODUCT_ID}/funnel?startDate=${startDate}&endDate=${endDate}&attribution=${encodeURIComponent(attr)}`).then(r => r.json());
+    allData.funnel = (res.data || [])[0] || null;
+    renderFunnel();
+  } catch (err) {
+    console.error('Failed to fetch funnel data:', err);
+  }
 }
 
 // ── Utility ──────────────────────────────
@@ -942,9 +800,9 @@ function getKpi(kpis, label) {
   return kpis.find(k => k.label === label) || null;
 }
 
-/** Extract display value from scraped KPI text (trim long suffixes) */
+/** Extract display value from scraped KPI text (trim long suffixes). Returns null if no KPI. */
 function kpiDisplayValue(kpi) {
-  if (!kpi) return '—';
+  if (!kpi) return null;
   const t = kpi.value;
   // "$5,678 USD" → "$5,678"
   const money = t.match(/^(\$[\d,.]+)/);
@@ -968,20 +826,28 @@ function renderKpiCards(containerId, cards) {
     const color = card.color || colors[i % colors.length];
     return `<div class="stat-card p-4">
       <div class="text-xs text-gray-500 mb-1">${card.label}</div>
-      <div class="text-2xl font-bold ${color}">${card.value}</div>
+      <div class="text-2xl font-bold ${color}">${card.value ?? '—'}</div>
     </div>`;
   }).join('');
 }
 
 // ── Tab switching ─────────────────────────
 function showPanel(name) {
-  ['funnel','revenue','engagement','addon','overview'].forEach(p => {
+  // Redirect to valid panel if this one is hidden for current product type
+  const isFreeRef = currentProduct && currentProduct.product_type === 'free_referral';
+  if (isFreeRef && (name === 'revenue' || name === 'addon')) {
+    name = 'overview';
+  }
+
+  const allPanels = ['funnel','revenue','engagement','addon','overview'];
+  allPanels.forEach(p => {
     document.getElementById('panel-' + p).classList.add('hidden');
-    document.getElementById('tab-' + p).className = 'tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center';
+    const tab = document.getElementById('tab-' + p);
+    tab.className = tab.className.replace('tab-active', 'tab-inactive');
   });
   document.getElementById('panel-' + name).classList.remove('hidden');
-  document.getElementById('tab-' + name).className = 'tab-active py-2 rounded-lg text-sm font-medium transition-all text-center';
-  // Always re-render so time range filter is applied
+  const activeTab = document.getElementById('tab-' + name);
+  activeTab.className = activeTab.className.replace('tab-inactive', 'tab-active');
   renderPanel(name);
   chartsInited[name] = true;
 }
@@ -1004,43 +870,80 @@ function baseChart(id) {
   return echarts.init(el, null, { renderer: 'canvas', backgroundColor: 'transparent' });
 }
 
+/**
+ * Compute adaptive chart settings based on data point count.
+ * Returns { axisLabel, dataZoom, gridBottom, showSymbol, symbolSize }.
+ */
+function adaptiveChart(count) {
+  const result = { axisLabel: {}, dataZoom: [], gridBottom: 48, showSymbol: true, symbolSize: 4 };
+  if (count <= 31) {
+    // 1-4 weeks: show all labels normally
+    return result;
+  }
+  if (count <= 90) {
+    // 5-12 weeks: interval labels, smaller symbols
+    const interval = Math.ceil(count / 12) - 1;
+    result.axisLabel = { rotate: 30, interval };
+    result.showSymbol = false;
+    result.gridBottom = 56;
+    return result;
+  }
+  // 13-52 weeks (91-364 days): sparse labels, no symbols, add dataZoom
+  const interval = Math.ceil(count / 10) - 1;
+  result.axisLabel = { rotate: 45, interval };
+  result.showSymbol = false;
+  result.gridBottom = 88;
+  result.dataZoom = [
+    { type: 'slider', height: 20, bottom: 28, borderColor: '#2a2d3e', backgroundColor: '#1a1d2e',
+      fillerColor: 'rgba(59,130,246,0.15)', handleStyle: { color: '#3b82f6' },
+      textStyle: { color: '#64748b', fontSize: 10 }, dataBackground: { lineStyle: { color: '#3b82f6' }, areaStyle: { color: '#3b82f622' } },
+      start: Math.max(0, 100 - Math.round(90 / count * 100)), end: 100 },
+  ];
+  return result;
+}
+
 function lineOpts(dates, series) {
+  const adapt = adaptiveChart(dates.length);
   return {
     backgroundColor: 'transparent',
     tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis' },
     legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-    grid: { ...CHART_OPTS.grid, bottom: 48 },
-    xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle },
- yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
+    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
+    xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+    yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
+    dataZoom: adapt.dataZoom,
     series: series.map((s, i) => ({
       name: s.name,
       type: 'line',
       data: s.data,
-  smooth: true,
+      smooth: true,
       lineStyle: { color: CHART_OPTS.colors[i], width: 2 },
       itemStyle: { color: CHART_OPTS.colors[i] },
       areaStyle: s.area ? { color: CHART_OPTS.colors[i] + '22' } : undefined,
-    symbol: 'circle',
-      symbolSize: 4,
+      symbol: 'circle',
+      showSymbol: adapt.showSymbol,
+      symbolSize: adapt.symbolSize,
     })),
   };
 }
 
 function barOpts(categories, series) {
+  const adapt = adaptiveChart(categories.length);
   return {
     backgroundColor: 'transparent',
     tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
     legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-    grid: { ...CHART_OPTS.grid, bottom: 48 },
-    xAxis: { type: 'category', data: categories, ...CHART_OPTS.axisStyle },
+    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
+    xAxis: { type: 'category', data: categories, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
     yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
+    dataZoom: adapt.dataZoom,
     series: series.map((s, i) => ({
       name: s.name,
       type: 'bar',
       data: s.data,
       stack: s.stack,
       itemStyle: { color: CHART_OPTS.colors[i], borderRadius: s.stack ? 0 : [2,2,0,0] },
-  })),
+    })),
   };
 }
 
@@ -1054,16 +957,39 @@ function renderOverview() {
   document.getElementById('kpi-lifetime-active-users').textContent = fmt(o.lifetime_active_users);
   document.getElementById('kpi-lifetime-installs').textContent = fmt(o.lifetime_installs);
 
-  // ── Scraped KPI summary (from other panels) ──
+  // ── KPI summary cards (use scraped DOM KPIs when available, fallback to computed values) ──
   const revKpis = allData.revenue ? allData.revenue.kpis : null;
   const engKpis = allData.engagement ? allData.engagement.kpis : null;
   const addonKpis = allData.addon ? allData.addon.kpis : null;
-  renderKpiCards('overview-kpi-row', [
-    { label: 'Total Revenue',   value: kpiDisplayValue(getKpi(revKpis, 'revenue_total_revenue')),          color: 'text-green-400' },
-    { label: 'App Entitlements', value: kpiDisplayValue(getKpi(revKpis, 'revenue_app_entitlements')),       color: 'text-blue-400' },
-    { label: 'Active Users',    value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')),     color: 'text-blue-400' },
-    { label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')), color: 'text-purple-400' },
-  ]);
+  const isPaidProduct = currentProduct && currentProduct.product_type === 'paid';
+  const isFreeReferral = currentProduct && currentProduct.product_type === 'free_referral';
+  const rev = allData.revenue;
+  const eng = allData.engagement;
+  const addon = allData.addon;
+
+  const overviewKpis = [];
+  if (isFreeReferral) {
+    // free_referral: merge lifetime + engagement KPIs into one row of 4
+    overviewKpis.push(
+      { label: 'Lifetime Installs', value: fmt(o.lifetime_installs), color: 'text-white' },
+      { label: 'Lifetime Active Users', value: fmt(o.lifetime_active_users), color: 'text-white' },
+      { label: 'Active Users', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')) || (eng ? fmt(eng.active_users) : '—'), color: 'text-blue-400' },
+      { label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')) || (eng ? fmtMin(eng.avg_time_per_user_minutes) : '—'), color: 'text-purple-400' },
+    );
+  } else {
+    overviewKpis.push({ label: 'Total Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_total_revenue')) || (rev ? fmtUSD(rev.total_revenue) : '—'), color: 'text-green-400' });
+    if (isPaidProduct) {
+      overviewKpis.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_app_sales_revenue')) || (rev ? fmtUSD(rev.app_sales_revenue) : '—'), color: 'text-green-400' });
+    }
+    overviewKpis.push({ label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_addon_revenue_usd')) || (rev ? fmtUSD(rev.addon_revenue) : '—'), color: 'text-green-400' });
+    if (isPaidProduct) {
+      overviewKpis.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(revKpis, 'revenue_refunds')) || (rev ? fmtUSD(rev.total_refunds) : '—'), color: 'text-red-400' });
+      overviewKpis.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(revKpis, 'revenue_copies_sold')) || (o.lifetime_copies_sold != null ? fmt(o.lifetime_copies_sold) : '—'), color: 'text-blue-400' });
+    }
+    overviewKpis.push({ label: 'Active Users', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')) || (eng ? fmt(eng.active_users) : '—'), color: 'text-blue-400' });
+    overviewKpis.push({ label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')) || (eng ? fmtMin(eng.avg_time_per_user_minutes) : '—'), color: 'text-purple-400' });
+  }
+  renderKpiCards('overview-kpi-row', overviewKpis);
 
   // ── Period KPIs (integrated into chart card headers) ──
   document.getElementById('kpi-period-addon-revenue').textContent = o.period_addon_revenue != null ? fmtUSD(o.period_addon_revenue) : '—';
@@ -1071,7 +997,44 @@ function renderOverview() {
   document.getElementById('kpi-period-active-users').textContent = o.period_active_users != null ? fmt(o.period_active_users) : '—';
   document.getElementById('kpi-avg-time').textContent = o.avg_time_spent_minutes != null ? o.avg_time_spent_minutes.toFixed(1) + ' min' : '—';
 
-  // ── Time Series Charts ──
+  // ── Toggle paid-only and has-revenue sections ──
+  const hasRevenue = !isFreeReferral;
+  const lifetimeRow = document.getElementById('overview-lifetime-row');
+  const kpiRow = document.getElementById('overview-kpi-row');
+  if (isFreeReferral) {
+    // free_referral: hide lifetime row, KPI row has all 4 cards in one line
+    lifetimeRow.classList.add('hidden');
+    kpiRow.className = 'grid grid-cols-4 gap-3 mb-4';
+  } else {
+    lifetimeRow.classList.remove('hidden');
+    kpiRow.className = 'grid grid-cols-2 md:grid-cols-4 gap-3 mb-4';
+    if (isPaidProduct) {
+      document.querySelectorAll('#panel-overview .paid-only').forEach(el => el.classList.remove('hidden'));
+      document.getElementById('kpi-lifetime-copies-sold').textContent = fmt(o.lifetime_copies_sold);
+      document.getElementById('kpi-lifetime-app-sales').textContent = fmtUSD(o.lifetime_app_sales_revenue);
+    } else {
+      document.querySelectorAll('#panel-overview .paid-only').forEach(el => el.classList.add('hidden'));
+    }
+  }
+  document.querySelectorAll('#panel-overview .has-revenue').forEach(el => {
+    el.classList.toggle('hidden', !hasRevenue);
+  });
+
+  // ── Time Series Charts (order: App Sales, Add-on Revenue, Copies Sold, Installs, Active Users, Avg Time) ──
+  // 1. App Sales Revenue (paid only, fallback to revenue panel data)
+  if (isPaidProduct) {
+    const appSalesTs = (o.ts_app_sales_revenue && o.ts_app_sales_revenue.length)
+      ? o.ts_app_sales_revenue
+      : (allData.revenue && allData.revenue.ts_app_sales_revenue);
+    if (appSalesTs && appSalesTs.length) {
+      const rows = filterByRange(appSalesTs);
+      const c = baseChart('chart-overview-app-sales');
+      if (c) c.setOption(lineOpts(rows.map(r => shortDate(r.date)), [
+        { name: 'App Sales (USD)', data: rows.map(r => r.value), area: true },
+      ]));
+    }
+  }
+  // 2. Add-on Content Revenue
   if (o.ts_addon_revenue && o.ts_addon_revenue.length) {
     const rows = filterByRange(o.ts_addon_revenue);
     const c = baseChart('chart-overview-revenue');
@@ -1079,6 +1042,20 @@ function renderOverview() {
       { name: 'Revenue (USD)', data: rows.map(r => r.value), area: true },
     ]));
   }
+  // 3. Copies Sold (paid only, fallback to revenue panel data)
+  if (isPaidProduct) {
+    const copiesSoldTs = (o.ts_copies_sold && o.ts_copies_sold.length)
+      ? o.ts_copies_sold
+      : (allData.revenue && allData.revenue.ts_copies_sold);
+    if (copiesSoldTs && copiesSoldTs.length) {
+      const rows = filterByRange(copiesSoldTs);
+      const c = baseChart('chart-overview-copies-sold');
+      if (c) c.setOption(barOpts(rows.map(r => shortDate(r.date)), [
+        { name: 'Copies Sold', data: rows.map(r => r.value) },
+      ]));
+    }
+  }
+  // 4. Installs
   if (o.ts_installs && o.ts_installs.length) {
     const rows = filterByRange(o.ts_installs);
     const c = baseChart('chart-overview-installs');
@@ -1086,6 +1063,7 @@ function renderOverview() {
       { name: 'Installs', data: rows.map(r => r.value) },
     ]));
   }
+  // 5. Active Users
   if (o.ts_active_users && o.ts_active_users.length) {
     const rows = filterByRange(o.ts_active_users);
     const c = baseChart('chart-overview-active-users');
@@ -1093,6 +1071,7 @@ function renderOverview() {
       { name: 'Active Users', data: rows.map(r => r.value) },
     ]));
   }
+  // 6. Average Time Spent per User
   if (o.ts_avg_time && o.ts_avg_time.length) {
     const rows = filterByRange(o.ts_avg_time);
     const c = baseChart('chart-overview-avg-time');
@@ -1215,37 +1194,45 @@ function renderFunnel() {
     const rows = filterByRange(f.ts_conversion);
     const dates = rows.map(r => shortDate(r.date));
     const c = baseChart('chart-conv-ts-clicks');
-    if (c) c.setOption({
-      backgroundColor: 'transparent',
-      tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
-      legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-      grid: { ...CHART_OPTS.grid, bottom: 48 },
-      xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle },
-      yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
-      series: [
-        { name: 'Click→Conversion', type: 'line', data: rows.map(r => r.click_to_conversion_rate), smooth: true, lineStyle: { color: '#22c55e', width: 2 }, itemStyle: { color: '#22c55e' }, areaStyle: { color: '#22c55e22' } },
-        { name: 'Click→Wishlist', type: 'line', data: rows.map(r => r.click_to_wishlist_rate), smooth: true, lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' } },
-      ],
-    });
+    if (c) {
+      const adapt = adaptiveChart(dates.length);
+      c.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
+        legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+        grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
+        xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+        yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
+        dataZoom: adapt.dataZoom,
+        series: [
+          { name: 'Click→Conversion', type: 'line', data: rows.map(r => r.click_to_conversion_rate), smooth: true, lineStyle: { color: '#22c55e', width: 2 }, itemStyle: { color: '#22c55e' }, areaStyle: { color: '#22c55e22' }, showSymbol: adapt.showSymbol },
+          { name: 'Click→Wishlist', type: 'line', data: rows.map(r => r.click_to_wishlist_rate), smooth: true, lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' }, showSymbol: adapt.showSymbol },
+        ],
+      });
+    }
   }
 
   if (f.ts_wishlist_90d && f.ts_wishlist_90d.length) {
     const rows = filterByRange(f.ts_wishlist_90d);
     const dates = rows.map(r => shortDate(r.date));
     const c = baseChart('chart-conv-ts-wl90d');
-    if (c) c.setOption({
-      backgroundColor: 'transparent',
-      tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
-      legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-      grid: { ...CHART_OPTS.grid, bottom: 48 },
-      xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle },
-      yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
-      series: [{
-        name: '90d Wishlist Conv.', type: 'line', data: rows.map(r => r.value), smooth: true,
-        lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' },
-        areaStyle: { color: '#a855f722' }, symbol: 'circle', symbolSize: 4,
-      }],
-    });
+    if (c) {
+      const adapt = adaptiveChart(dates.length);
+      c.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
+        legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+        grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
+        xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+        yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
+        dataZoom: adapt.dataZoom,
+        series: [{
+          name: '90d Wishlist Conv.', type: 'line', data: rows.map(r => r.value), smooth: true,
+          lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' },
+          areaStyle: { color: '#a855f722' }, showSymbol: adapt.showSymbol, symbolSize: adapt.symbolSize,
+        }],
+      });
+    }
   }
 
   // ── 6. Wishlist KPIs ──
@@ -1371,14 +1358,25 @@ function renderRevenue() {
   const r = allData.revenue;
   if (!r) return;
 
-  // ── KPI cards from scraped DOM values ──
+  // ��─ KPI cards from scraped DOM values ──
   const kpis = r.kpis;
-  renderKpiCards('revenue-kpi-row', [
-    { label: 'Total Revenue',       value: kpiDisplayValue(getKpi(kpis, 'revenue_total_revenue')),       color: 'text-green-400' },
-    { label: 'App Entitlements',    value: kpiDisplayValue(getKpi(kpis, 'revenue_app_entitlements')),    color: 'text-blue-400' },
-    { label: 'Add-on Revenue',     value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_revenue_usd')),   color: 'text-green-400' },
-    { label: 'Add-on Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_entitlements')), color: 'text-blue-400' },
-  ]);
+  const isPaid = currentProduct && currentProduct.product_type === 'paid';
+  const kpiItems = [
+    { label: 'Total Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_total_revenue')) || fmtUSD(r.total_revenue), color: 'text-green-400' },
+  ];
+  if (isPaid) {
+    kpiItems.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_sales_revenue')) || fmtUSD(r.app_sales_revenue), color: 'text-green-400' });
+    kpiItems.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(kpis, 'revenue_copies_sold')) || (r.ts_copies_sold ? fmt(r.ts_copies_sold.reduce((s, d) => s + d.value, 0)) : '—'), color: 'text-blue-400' });
+  }
+  kpiItems.push(
+    { label: 'App Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_entitlements')) || fmt(r.total_entitlements), color: 'text-blue-400' },
+    { label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_revenue_usd')) || fmtUSD(r.addon_revenue), color: 'text-green-400' },
+    { label: 'Add-on Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_entitlements')) || fmt(r.total_entitlements), color: 'text-blue-400' },
+  );
+  if (isPaid) {
+    kpiItems.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(kpis, 'revenue_refunds')) || fmtUSD(r.total_refunds), color: 'text-red-400' });
+  }
+  renderKpiCards('revenue-kpi-row', kpiItems);
 
   // ── 1. Total revenue (purchases + refunds, always both series) ──
   if (r.ts_total_revenue && r.ts_total_revenue.length) {
@@ -1448,7 +1446,7 @@ function renderRevenue() {
     if (c) c.setOption(barOpts(dates, series));
   }
 
-  // ── 4. Add-on content revenue by item ──
+  // ── 4. Add-on content revenue by item ─���
   if (r.addon_items && r.addon_items.length) {
     document.getElementById('revenue-items-table').innerHTML = `
       <table class="w-full text-xs">
@@ -1468,6 +1466,55 @@ function renderRevenue() {
         </tbody>
       </table>`;
   }
+
+  // ── Paid: App sales revenue + Copies sold + Refunds ──
+  if (isPaid) {
+    // Ensure paid-only containers are visible (may not have been unhidden yet if panel was hidden during product switch)
+    document.querySelectorAll('#panel-revenue .paid-only').forEach(el => el.classList.remove('hidden'));
+
+    if (r.ts_app_sales_revenue && r.ts_app_sales_revenue.length) {
+      const rows = filterByRange(r.ts_app_sales_revenue);
+      const c = baseChart('chart-rev-app-sales');
+      if (c) c.setOption(lineOpts(rows.map(d => shortDate(d.date)), [
+        { name: 'App Sales (USD)', data: rows.map(d => d.value), area: true },
+      ]));
+    }
+    if (r.ts_copies_sold && r.ts_copies_sold.length) {
+      const rows = filterByRange(r.ts_copies_sold);
+      const c = baseChart('chart-rev-copies-sold');
+      if (c) c.setOption(barOpts(rows.map(d => shortDate(d.date)), [
+        { name: 'Copies Sold', data: rows.map(d => d.value) },
+      ]));
+    }
+    if (r.ts_refunds && r.ts_refunds.length) {
+      const rows = filterByRange(r.ts_refunds);
+      const c = baseChart('chart-rev-refunds');
+      if (c) c.setOption(lineOpts(rows.map(d => shortDate(d.date)), [
+        { name: 'Refunds (USD)', data: rows.map(d => d.value) },
+      ]));
+    }
+    if (r.ts_refunds_by_reason && r.ts_refunds_by_reason.length) {
+      const tableEl = document.getElementById('revenue-refunds-table');
+      if (tableEl) {
+        tableEl.innerHTML = `
+          <table class="w-full text-xs">
+            <thead><tr class="border-b border-gray-700">
+              <th class="text-left py-2 pr-4 text-gray-500">Reason</th>
+              <th class="text-right py-2 text-gray-500">Revenue Lost (USD)</th>
+            </tr></thead>
+            <tbody>
+              ${r.ts_refunds_by_reason.map(row => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
+                <td class="py-2 pr-4 text-gray-300">${row.reason || '—'}</td>
+                <td class="py-2 text-right text-red-400 font-semibold">${fmtUSD(row.revenue)}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>`;
+      }
+    }
+  } else {
+    // Hide paid-only sections for free products
+    document.querySelectorAll('#panel-revenue .paid-only').forEach(el => el.classList.add('hidden'));
+  }
 }
 
 // ── Engagement Panel ──────────────────────
@@ -1475,17 +1522,17 @@ function renderEngagement() {
   const e = allData.engagement;
   if (!e) return;
 
-  // ── KPI cards from scraped DOM values ──
+  // ── KPI cards: scraped DOM values (platform KPIs), CSV scalars as fallback ──
   const kpis = e.kpis;
   renderKpiCards('engagement-kpi-row', [
-    { label: 'Active Users',      value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_active_users')),                       color: 'text-blue-400' },
-    { label: 'New Users',         value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_new_users')),                   color: 'text-green-400' },
-    { label: 'Avg Time / User',   value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_user')),                  color: 'text-purple-400' },
-    { label: 'Avg Time / Session', value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_session')),               color: 'text-orange-400' },
-    { label: 'Retained (7d)',     value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_7_days')),     color: 'text-cyan-400' },
-    { label: 'Retained (30d)',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_30_days')),    color: 'text-cyan-400' },
-    { label: 'Resurrected (7d)',  value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_7_days')),  color: 'text-yellow-400' },
-    { label: 'Resurrected (30d)', value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_30_days')), color: 'text-yellow-400' },
+    { label: 'Active Users',       value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_active_users')) || fmt(e.active_users),         color: 'text-blue-400' },
+    { label: 'New Users',           value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_new_users')) || fmt(e.new_users),        color: 'text-green-400' },
+    { label: 'Avg Time / User',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_user')) || fmtMin(e.avg_time_per_user_minutes),    color: 'text-purple-400' },
+    { label: 'Avg Time / Session',  value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_session')) || fmtMin(e.avg_time_per_session_minutes), color: 'text-orange-400' },
+    { label: 'Retained (7d)',       value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_7_days')) || fmt(e.retained_7d),       color: 'text-cyan-400' },
+    { label: 'Retained (30d)',      value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_30_days')) || fmt(e.retained_30d),     color: 'text-cyan-400' },
+    { label: 'Resurrected (7d)',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_7_days')) || fmt(e.resurrected_7d),  color: 'text-yellow-400' },
+    { label: 'Resurrected (30d)',   value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_30_days')) || fmt(e.resurrected_30d), color: 'text-yellow-400' },
   ]);
 
   // ── 1. Active users (Daily) ──
@@ -1605,14 +1652,15 @@ function renderAddon() {
   const a = allData.addon;
   if (!a) return;
 
-  // ── KPI cards from scraped DOM values (with CSV fallback) ──
+  // ── KPI cards: scraped DOM values (platform KPIs), CSV scalars as fallback ──
   const kpis = a.kpis;
   renderKpiCards('addon-kpi-row', [
-    { label: 'Add-on Revenue',       value: a.total_revenue != null ? fmtUSD(a.total_revenue) : '—',                     color: 'text-green-400' },
-    { label: 'Entitlements',         value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_entitlements')) || fmt(a.total_entitlements), color: 'text-blue-400' },
-    { label: 'First-time Entitlements', value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_first_time_vs_recurring')),          color: 'text-purple-400' },
-    { label: 'ARPU',                 value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arpu')) || (a.arpu != null ? '$' + a.arpu.toFixed(2) : '—'),   color: 'text-orange-400' },
-    { label: 'ARPPU',                value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arppu')) || (a.arppu != null ? '$' + a.arppu.toFixed(2) : '—'), color: 'text-orange-400' },
+    { label: 'Add-on Revenue',         value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_revenue')) || fmtUSD(a.total_revenue),   color: 'text-green-400' },
+    { label: 'Entitlements',           value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_entitlements')) || fmt(a.total_entitlements),  color: 'text-blue-400' },
+    { label: 'Bundles',                value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_bundles')) || fmt(a.total_bundles),       color: 'text-blue-400' },
+    { label: 'First-time Entitlements', value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_first_time_vs_recurring')) || fmt(a.first_time_entitlements), color: 'text-purple-400' },
+    { label: 'ARPU',                   value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arpu')) || (a.arpu != null ? '$' + a.arpu.toFixed(2) : '—'), color: 'text-orange-400' },
+    { label: 'ARPPU',                  value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arppu')) || (a.arppu != null ? '$' + a.arppu.toFixed(2) : '—'), color: 'text-orange-400' },
   ]);
 
   // ── Time series (5 tabs with deferred rendering) ──
@@ -1730,32 +1778,71 @@ function renderPanel(name) {
 }
 
 // ── Load Data ─────────────────────────────
+async function loadProducts() {
+  const res = await fetch(`${API}/products`).then(r => r.json());
+  const products = res.data || [];
+  const select = document.getElementById('product-select');
+  select.innerHTML = products.map(p =>
+    `<option value="${p.id}" ${p.id === PRODUCT_ID ? 'selected' : ''}>${p.name}</option>`
+  ).join('');
+  if (products.length <= 1) select.style.display = 'none';
+  currentProduct = products.find(p => p.id === PRODUCT_ID) || products[0] || null;
+  if (currentProduct) {
+    PRODUCT_ID = currentProduct.id;
+    updateProductHeader();
+  }
+  return products;
+}
+
+function updateProductHeader() {
+  if (!currentProduct) return;
+  document.getElementById('product-name').textContent = currentProduct.name;
+  const pt = currentProduct.product_type;
+  const typeTag = pt === 'paid'
+    ? '<span class="tag tag-orange">Paid</span>'
+    : pt === 'free_referral'
+    ? '<span class="tag tag-purple">Free</span>'
+    : '<span class="tag tag-green">Free + IAP</span>';
+  document.getElementById('product-tags').innerHTML =
+    `<span class="tag tag-blue">Meta Quest</span>${typeTag}` +
+    (currentProduct.build_version ? `<span class="text-xs text-gray-500 ml-1">v${currentProduct.build_version}</span>` : '');
+
+  const isPaid = pt === 'paid';
+  const hasRevenue = pt === 'paid' || pt === 'free_iap';
+
+  // Toggle paid-only sections (paid products only)
+  document.querySelectorAll('.paid-only').forEach(el => {
+    el.classList.toggle('hidden', !isPaid);
+  });
+  // Toggle has-revenue sections (paid + free_iap, hidden for free_referral)
+  document.querySelectorAll('.has-revenue').forEach(el => {
+    el.classList.toggle('hidden', !hasRevenue);
+  });
+}
+
+function onProductChange() {
+  const select = document.getElementById('product-select');
+  PRODUCT_ID = select.value;
+  // Reset charts and reload
+  chartsInited = {};
+  Object.keys(_pendingChartRenders).forEach(k => delete _pendingChartRenders[k]);
+  loadAll();
+}
+
 async function loadAll() {
   try {
-    // Fetch all weekly snapshots (up to 52 weeks) for each panel
-    const limit = 52;
-    const [overviewRes, funnelEventRes, funnelLastTouchRes, revenueRes, engRes, addonRes] = await Promise.all([
-      fetch(`${API}/panels/${PRODUCT_ID}/overview?limit=${limit}`).then(r => r.json()),
-      fetch(`${API}/panels/${PRODUCT_ID}/funnel?limit=${limit}&attribution=event+surface`).then(r => r.json()),
-      fetch(`${API}/panels/${PRODUCT_ID}/funnel?limit=${limit}&attribution=last-touch+surface`).then(r => r.json()),
-      fetch(`${API}/panels/${PRODUCT_ID}/revenue?limit=${limit}`).then(r => r.json()),
-      fetch(`${API}/panels/${PRODUCT_ID}/engagement?limit=${limit}`).then(r => r.json()),
-      fetch(`${API}/panels/${PRODUCT_ID}/addon-content?limit=${limit}`).then(r => r.json()),
-    ]);
+    // Load products first (builds selector, sets currentProduct)
+    await loadProducts();
 
-    // Store raw weekly snapshots
-    rawData.overview = overviewRes.data || [];
-    rawData.funnelEvent = funnelEventRes.data || [];
-    rawData.funnelLastTouch = funnelLastTouchRes.data || [];
-    rawData.revenue = revenueRes.data || [];
-    rawData.engagement = engRes.data || [];
-    rawData.addon = addonRes.data || [];
+    // Fetch available weeks from backend
+    const weeksRes = await fetch(`${API}/panels/${PRODUCT_ID}/weeks`).then(r => r.json());
+    const weekDates = (weeksRes.data && weeksRes.data.weeks) || [];
 
-    // Build week dropdowns from available data
-    buildWeekDropdowns();
+    // Build week dropdowns
+    buildWeekDropdowns(weekDates);
 
-    // Merge snapshots for the default selection (latest week)
-    rebuildMergedData();
+    // Fetch aggregated data for default selection (latest week)
+    await fetchAggregatedData();
 
     // Update sync time
     const totalWeeks = availableWeeks.length;
@@ -1763,9 +1850,10 @@ async function loadAll() {
     document.getElementById('sync-time').textContent =
       `${totalWeeks} weeks available` + (latest ? ` · latest: ${latest.label}` : '');
 
-    // Render default panel
-    chartsInited['funnel'] = true;
-    renderFunnel();
+    // Render the currently visible panel (or default to funnel)
+    const visiblePanel = ['overview','funnel','revenue','engagement','addon']
+      .find(p => !document.getElementById('panel-' + p).classList.contains('hidden')) || 'funnel';
+    showPanel(visiblePanel);
 
   } catch (err) {
     console.error('Failed to load data:', err);

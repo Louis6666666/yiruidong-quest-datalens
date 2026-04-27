@@ -14,10 +14,13 @@ export interface PanelKpi {
 
 // ========== Product ==========
 
+export type ProductType = 'free_iap' | 'paid' | 'free_referral';
+
 export interface Product {
   id: string; // Meta App ID
   name: string;
   platform: string;
+  product_type: ProductType;
   status?: string;
   build_version?: string;
   category?: string;
@@ -72,6 +75,11 @@ export interface PanelOverview {
   ts_installs?: TimeSeriesPoint[];
   ts_active_users?: TimeSeriesPoint[];
   ts_avg_time?: TimeSeriesPoint[];
+  // Paid product fields
+  lifetime_copies_sold?: number;
+  lifetime_app_sales_revenue?: number;
+  ts_copies_sold?: TimeSeriesPoint[];
+  ts_app_sales_revenue?: TimeSeriesPoint[];
   run_id?: string;
   created_at: string;
 }
@@ -175,6 +183,11 @@ export interface AddonItem {
   first_time?: number;
 }
 
+export interface RefundByReason {
+  reason: string;
+  revenue: number;
+}
+
 export interface PanelRevenue {
   id: number;
   product_id: string;
@@ -182,6 +195,7 @@ export interface PanelRevenue {
   period_days: number;
   total_revenue?: number;
   addon_revenue?: number;
+  app_sales_revenue?: number;
   total_entitlements?: number;
   ts_total_revenue?: RevenueTimeSeries[];
   ts_entitlement_grants?: EntitlementGrantTimeSeries[];
@@ -190,6 +204,10 @@ export interface PanelRevenue {
   addon_items?: AddonItem[];
   total_refunds?: number;
   ts_refunds?: TimeSeriesPoint[];
+  // Paid product fields
+  ts_app_sales_revenue?: TimeSeriesPoint[];
+  ts_copies_sold?: TimeSeriesPoint[];
+  ts_refunds_by_reason?: RefundByReason[];
   kpis?: PanelKpi[];
   run_id?: string;
   created_at: string;
@@ -219,6 +237,8 @@ export interface PanelAddonContent {
   period_days: number;
   total_revenue?: number;
   total_entitlements?: number;
+  first_time_entitlements?: number;
+  total_bundles?: number;
   ts_entitlements?: TimeSeriesPoint[];
   ts_bundles?: TimeSeriesPoint[];
   ts_first_time_vs_recurring?: FirstTimeVsRecurring[];
@@ -276,6 +296,11 @@ export interface PanelEngagement {
   snapshot_date: string;
   period_days: number;
   active_users?: number;
+  new_users?: number;
+  retained_7d?: number;
+  retained_30d?: number;
+  resurrected_7d?: number;
+  resurrected_30d?: number;
   avg_time_per_user_minutes?: number;
   avg_time_per_session_minutes?: number;
   ts_active_users?: TimeSeriesPoint[];

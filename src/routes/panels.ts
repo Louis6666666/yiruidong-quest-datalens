@@ -5,17 +5,32 @@ import { RevenueModel } from '@models/revenueModel';
 import { AddonContentModel } from '@models/addonContentModel';
 import { EngagementModel } from '@models/engagementModel';
 import { ProductModel } from '@models/productModel';
+import { aggregateSnapshots } from '@services/panelAggregator';
 import { logger } from '@config/logger';
+import { getDb } from '@config/database';
 import type { PanelName } from '../types/panels';
 
 const router = Router();
 
-const PANEL_MODELS: Record<PanelName, { find: (pid: string, limit?: number) => any[] }> = {
+interface PanelModel {
+  find: (pid: string, limit?: number, ...args: any[]) => any[];
+  findByDateRange: (pid: string, startDate: string, endDate: string, ...args: any[]) => any[];
+}
+
+const PANEL_MODELS: Record<PanelName, PanelModel> = {
   overview: OverviewModel,
   funnel: FunnelModel,
   revenue: RevenueModel,
   addon_content: AddonContentModel,
   engagement: EngagementModel,
+};
+
+const PANEL_TABLES: Record<PanelName, string> = {
+  overview: 'panel_overview',
+  funnel: 'panel_funnel',
+  revenue: 'panel_revenue',
+  addon_content: 'panel_addon_content',
+  engagement: 'panel_engagement',
 };
 
 /**
@@ -36,24 +51,98 @@ function validateProduct(req: Request, res: Response): string | null {
 }
 
 /**
+ * GET /api/panels/:productId/weeks
+ * Returns available snapshot weeks for a product across all panels.
+ * Response: { ok: true, data: { weeks: string[], earliest: string, latest: string } }
+ */
+router.get('/:productId/weeks', (req: Request, res: Response) => {
+  const productId = validateProduct(req, res);
+  if (!productId) return;
+
+  try {
+    const panel = req.query.panel as string | undefined;
+    let weeks: string[];
+
+    if (panel && panel in PANEL_TABLES) {
+      const table = PANEL_TABLES[panel as PanelName];
+      const rows = getDb()
+        .prepare(`SELECT DISTINCT snapshot_date FROM ${table} WHERE product_id=? ORDER BY snapshot_date DESC`)
+        .all(productId) as { snapshot_date: string }[];
+      weeks = rows.map(r => r.snapshot_date);
+    } else {
+      // Union across all panel tables
+      const rows = getDb()
+        .prepare(`
+          SELECT DISTINCT snapshot_date FROM (
+            SELECT snapshot_date FROM panel_overview WHERE product_id=?
+            UNION SELECT snapshot_date FROM panel_funnel WHERE product_id=?
+            UNION SELECT snapshot_date FROM panel_revenue WHERE product_id=?
+            UNION SELECT snapshot_date FROM panel_addon_content WHERE product_id=?
+            UNION SELECT snapshot_date FROM panel_engagement WHERE product_id=?
+          ) ORDER BY snapshot_date DESC
+        `)
+        .all(productId, productId, productId, productId, productId) as { snapshot_date: string }[];
+      weeks = rows.map(r => r.snapshot_date);
+    }
+
+    res.json({
+      ok: true,
+      data: {
+        weeks,
+        earliest: weeks[weeks.length - 1] || null,
+        latest: weeks[0] || null,
+        count: weeks.length,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error('Get weeks error', { message });
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
  * GET /api/panels/:productId/all
- * Get all panel data for a product
+ * Get all panel data for a product.
+ * Supports ?startDate=&endDate= for backend aggregation.
  */
 router.get('/:productId/all', (req: Request, res: Response) => {
   const productId = validateProduct(req, res);
   if (!productId) return;
 
-  try {
-    const overview = OverviewModel.find(productId, 1);
-    const funnel = FunnelModel.find(productId, 1);
-    const revenue = RevenueModel.find(productId, 1);
-    const addonContent = AddonContentModel.find(productId, 1);
-    const engagement = EngagementModel.find(productId, 1);
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
 
-    res.json({
-      ok: true,
-      data: { overview, funnel, revenue, addonContent, engagement },
-    });
+  try {
+    if (startDate && endDate) {
+      const overview = aggregateSnapshots(OverviewModel.findByDateRange(productId, startDate, endDate));
+      const funnel = aggregateSnapshots(FunnelModel.findByDateRange(productId, startDate, endDate));
+      const revenue = aggregateSnapshots(RevenueModel.findByDateRange(productId, startDate, endDate));
+      const addonContent = aggregateSnapshots(AddonContentModel.findByDateRange(productId, startDate, endDate));
+      const engagement = aggregateSnapshots(EngagementModel.findByDateRange(productId, startDate, endDate));
+
+      res.json({
+        ok: true,
+        data: {
+          overview: overview ? [overview] : [],
+          funnel: funnel ? [funnel] : [],
+          revenue: revenue ? [revenue] : [],
+          addonContent: addonContent ? [addonContent] : [],
+          engagement: engagement ? [engagement] : [],
+        },
+      });
+    } else {
+      const overview = OverviewModel.find(productId, 1);
+      const funnel = FunnelModel.find(productId, 1);
+      const revenue = RevenueModel.find(productId, 1);
+      const addonContent = AddonContentModel.find(productId, 1);
+      const engagement = EngagementModel.find(productId, 1);
+
+      res.json({
+        ok: true,
+        data: { overview, funnel, revenue, addonContent, engagement },
+      });
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('Get all panels error', { message });
@@ -100,17 +189,26 @@ router.get('/:productId/overview', (req: Request, res: Response) => {
 });
 
 /**
- * GET /api/panels/:productId/funnel?attribution=last-touch+surface&limit=52
+ * GET /api/panels/:productId/funnel?attribution=last-touch+surface&startDate=&endDate=
  */
 router.get('/:productId/funnel', (req: Request, res: Response) => {
   const productId = validateProduct(req, res);
   if (!productId) return;
 
   const attribution = req.query.attribution as string | undefined;
-  const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
 
   try {
-    const data = FunnelModel.find(productId, limit, attribution);
+    let data: any[];
+    if (startDate && endDate) {
+      const snapshots = FunnelModel.findByDateRange(productId, startDate, endDate, attribution);
+      const aggregated = aggregateSnapshots(snapshots);
+      data = aggregated ? [aggregated] : [];
+    } else {
+      const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
+      data = FunnelModel.find(productId, limit, attribution);
+    }
     res.json({ ok: true, data, total: data.length });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -141,17 +239,28 @@ router.get('/:productId/engagement', (req: Request, res: Response) => {
 });
 
 /**
- * Generic handler for single-panel GET requests
+ * Generic handler for single-panel GET requests.
+ * Supports ?startDate=&endDate= for backend aggregation across multiple weeks.
+ * Without date params, returns the latest snapshot (or up to ?limit= snapshots).
  */
 function handlePanelGet(req: Request, res: Response, panel: PanelName) {
   const productId = validateProduct(req, res);
   if (!productId) return;
 
   const model = PANEL_MODELS[panel];
-  const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
 
   try {
-    const data = model.find(productId, limit);
+    let data: any[];
+    if (startDate && endDate) {
+      const snapshots = model.findByDateRange(productId, startDate, endDate);
+      const aggregated = aggregateSnapshots(snapshots);
+      data = aggregated ? [aggregated] : [];
+    } else {
+      const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
+      data = model.find(productId, limit);
+    }
     res.json({ ok: true, data, total: data.length });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

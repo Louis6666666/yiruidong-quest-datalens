@@ -160,29 +160,98 @@ export async function downloadRevenueCsvs(
   const sd = range.snapshotDate;
   await openAnalyticsPanel(page, product, 'revenue', dateRange);
 
-  // 1. Total revenue — KPI + CSV
-  const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
-  if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
-  await downloadButton(page, 0, 'revenue_total_revenue', downloads, sd);
+  const isPaid = product.product_type === 'paid';
 
-  // 2. App entitlements — KPI + CSV
-  const kpiAppEnt = await scrapeChartKpi(page, 1, 'revenue_app_entitlements');
-  if (kpiAppEnt) kpis.push(kpiAppEnt);
-  await downloadButton(page, 1, 'revenue_app_entitlements', downloads, sd);
+  // Count download buttons to detect page layout
+  const buttonCount = await page.locator('[role=button]:has-text("Download CSV")').count();
+  logger.info(`[revenue] ${product.name}: ${buttonCount} download buttons found (isPaid=${isPaid})`);
 
-  // 3. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
-  const kpiAddonUsd = await scrapeChartKpi(page, 2, 'revenue_addon_revenue_usd');
-  if (kpiAddonUsd) kpis.push(kpiAddonUsd);
-  await downloadButton(page, 2, 'revenue_addon_revenue_usd', downloads, sd);
+  if (isPaid) {
+    // Paid product layout has extra sections:
+    //   0: Total revenue
+    //   1: App sales revenue (Tab: Revenue USD / Copies sold) — NEW
+    //   2: App entitlements
+    //   3: Add-on content revenue (Tab: Revenue USD / Entitlements)
+    //   4: Add-on content items
+    //   5: Refunds — NEW
+    //   6: Refunds by reason — NEW
 
-  // 3. Add-on content revenue — Tab ② Entitlements — KPI + CSV
-  await clickTab(page, 'Entitlements');
-  const kpiAddonEnt = await scrapeChartKpi(page, 2, 'revenue_addon_entitlements');
-  if (kpiAddonEnt) kpis.push(kpiAddonEnt);
-  await downloadButton(page, 2, 'revenue_addon_entitlements', downloads, sd);
+    // 1. Total revenue — KPI + CSV
+    const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
+    if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
+    await downloadButton(page, 0, 'revenue_total_revenue', downloads, sd);
 
-  // 4. Add-on content revenue by item (table, no KPI)
-  await downloadButton(page, 3, 'revenue_addon_items', downloads, sd);
+    // 2. App sales revenue — Tab ① Revenue (USD) — KPI + CSV
+    const kpiAppSales = await scrapeChartKpi(page, 1, 'revenue_app_sales_revenue');
+    if (kpiAppSales) kpis.push(kpiAppSales);
+    await downloadButton(page, 1, 'revenue_app_sales_revenue', downloads, sd);
+
+    // 2. App sales revenue — Tab ② Copies sold — KPI + CSV
+    await clickTab(page, 'Copies sold');
+    const kpiCopies = await scrapeChartKpi(page, 1, 'revenue_copies_sold');
+    if (kpiCopies) kpis.push(kpiCopies);
+    await downloadButton(page, 1, 'revenue_copies_sold', downloads, sd);
+
+    // Switch back to Revenue (USD) tab for next sections
+    await clickTab(page, 'Revenue (USD)');
+
+    // 3. App entitlements — KPI + CSV
+    const kpiAppEnt = await scrapeChartKpi(page, 2, 'revenue_app_entitlements');
+    if (kpiAppEnt) kpis.push(kpiAppEnt);
+    await downloadButton(page, 2, 'revenue_app_entitlements', downloads, sd);
+
+    // 4. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
+    const kpiAddonUsd = await scrapeChartKpi(page, 3, 'revenue_addon_revenue_usd');
+    if (kpiAddonUsd) kpis.push(kpiAddonUsd);
+    await downloadButton(page, 3, 'revenue_addon_revenue_usd', downloads, sd);
+
+    // 4. Add-on content revenue — Tab ② Entitlements — KPI + CSV
+    await clickTab(page, 'Entitlements');
+    const kpiAddonEnt = await scrapeChartKpi(page, 3, 'revenue_addon_entitlements');
+    if (kpiAddonEnt) kpis.push(kpiAddonEnt);
+    await downloadButton(page, 3, 'revenue_addon_entitlements', downloads, sd);
+
+    // 5. Add-on content items (table)
+    await downloadButton(page, 4, 'revenue_addon_items', downloads, sd);
+
+    // 6. Refunds — KPI + CSV
+    const kpiRefunds = await scrapeChartKpi(page, 5, 'revenue_refunds');
+    if (kpiRefunds) kpis.push(kpiRefunds);
+    await downloadButton(page, 5, 'revenue_refunds', downloads, sd);
+
+    // 7. Refunds by reason (table)
+    await downloadButton(page, 6, 'revenue_refunds_by_reason', downloads, sd);
+  } else {
+    // Free (IAP) product layout — original 5 sections:
+    //   0: Total revenue
+    //   1: App entitlements
+    //   2: Add-on content revenue (Tab: Revenue USD / Entitlements)
+    //   3: Add-on content items
+
+    // 1. Total revenue — KPI + CSV
+    const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
+    if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
+    await downloadButton(page, 0, 'revenue_total_revenue', downloads, sd);
+
+    // 2. App entitlements — KPI + CSV
+    const kpiAppEnt = await scrapeChartKpi(page, 1, 'revenue_app_entitlements');
+    if (kpiAppEnt) kpis.push(kpiAppEnt);
+    await downloadButton(page, 1, 'revenue_app_entitlements', downloads, sd);
+
+    // 3. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
+    const kpiAddonUsd = await scrapeChartKpi(page, 2, 'revenue_addon_revenue_usd');
+    if (kpiAddonUsd) kpis.push(kpiAddonUsd);
+    await downloadButton(page, 2, 'revenue_addon_revenue_usd', downloads, sd);
+
+    // 3. Add-on content revenue — Tab ② Entitlements — KPI + CSV
+    await clickTab(page, 'Entitlements');
+    const kpiAddonEnt = await scrapeChartKpi(page, 2, 'revenue_addon_entitlements');
+    if (kpiAddonEnt) kpis.push(kpiAddonEnt);
+    await downloadButton(page, 2, 'revenue_addon_entitlements', downloads, sd);
+
+    // 4. Add-on content revenue by item (table, no KPI)
+    await downloadButton(page, 3, 'revenue_addon_items', downloads, sd);
+  }
 
   return { downloads, kpis };
 }
@@ -228,25 +297,32 @@ export async function downloadEngagementCsvs(
   await downloadButton(page, 0, 'engagement_active_users_daily', downloads, sd);
 
   // Growth accounting — KPI changes with each dropdown combo
-  await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'New users');
-  const kpiNewUsers = await scrapeChartKpi(page, 1, 'engagement_kpi_growth_new_users');
-  if (kpiNewUsers) kpis.push(kpiNewUsers);
-  await downloadButton(page, 1, 'engagement_growth_new_users_previous_30_days', downloads, sd);
+  // Each combo wrapped in try-catch so one failure doesn't lose all KPIs
+  try {
+    await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'New users');
+    const kpiNewUsers = await scrapeChartKpi(page, 1, 'engagement_kpi_growth_new_users');
+    if (kpiNewUsers) kpis.push(kpiNewUsers);
+    await downloadButton(page, 1, 'engagement_growth_new_users_previous_30_days', downloads, sd);
+  } catch (e) { logger.warn(`[engagement] Growth new-users combo failed: ${e instanceof Error ? e.message : e}`); }
 
   for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
-    await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Retained users');
-    await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
-    const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_retained_${slug(timeframe)}`);
-    if (kpi) kpis.push(kpi);
-    await downloadButton(page, 1, `engagement_growth_retained_users_${slug(timeframe)}`, downloads, sd);
+    try {
+      await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Retained users');
+      await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
+      const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_retained_${slug(timeframe)}`);
+      if (kpi) kpis.push(kpi);
+      await downloadButton(page, 1, `engagement_growth_retained_users_${slug(timeframe)}`, downloads, sd);
+    } catch (e) { logger.warn(`[engagement] Growth retained ${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
   }
 
   for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
-    await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Resurrected users');
-    await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
-    const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_resurrected_${slug(timeframe)}`);
-    if (kpi) kpis.push(kpi);
-    await downloadButton(page, 1, `engagement_growth_resurrected_users_${slug(timeframe)}`, downloads, sd);
+    try {
+      await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Resurrected users');
+      await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
+      const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_resurrected_${slug(timeframe)}`);
+      if (kpi) kpis.push(kpi);
+      await downloadButton(page, 1, `engagement_growth_resurrected_users_${slug(timeframe)}`, downloads, sd);
+    } catch (e) { logger.warn(`[engagement] Growth resurrected ${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
   }
 
   // Avg time per user — KPI + CSV
@@ -268,11 +344,13 @@ export async function downloadEngagementCsvs(
 
   for (const cohort of ['Weekly', 'Monthly']) {
     for (const timeframe of ['Seven days', 'Thirty days']) {
-      await setComboboxByText(page, /Weekly|Monthly/, cohort);
-      await page.waitForTimeout(500);
-      await setComboboxByText(page, /Seven days|Thirty days/, timeframe);
-      await page.waitForTimeout(1500);
-      await downloadButton(page, 4, `engagement_retention_${slug(cohort)}_${slug(timeframe)}`, downloads, sd);
+      try {
+        await setComboboxByText(page, /Weekly|Monthly/, cohort);
+        await page.waitForTimeout(500);
+        await setComboboxByText(page, /Seven days|Thirty days/, timeframe);
+        await page.waitForTimeout(1500);
+        await downloadButton(page, 4, `engagement_retention_${slug(cohort)}_${slug(timeframe)}`, downloads, sd);
+      } catch (e) { logger.warn(`[engagement] Retention ${cohort}/${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
     }
   }
 

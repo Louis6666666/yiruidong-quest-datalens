@@ -114,9 +114,22 @@ export const ScrapingWorker = {
 
     logger.info(`[${productId}] Collection run ${run.id} started (${scrapers.length} panels)`);
 
+    // Filter out panels that don't apply to this product type.
+    // Panel matrix by product_type:
+    //   paid:          overview, funnel, revenue (full), engagement, addon_content
+    //   free_iap:      overview, funnel, revenue (no app_sales/refunds/copies), engagement, addon_content
+    //   free_referral: overview, funnel, engagement  (NO revenue, NO addon_content)
+    const applicableScrapers = scrapers.filter(s => {
+      if (product.product_type === 'free_referral' && (s.name === 'revenue' || s.name === 'addon_content')) {
+        logger.info(`[${productId}] Skipping ${s.name} panel (free_referral product)`);
+        return false;
+      }
+      return true;
+    });
+
     const panelResults: PanelScrapeResult[] = [];
 
-    for (const scraper of scrapers) {
+    for (const scraper of applicableScrapers) {
       try {
         logger.info(`[${productId}] Scraping panel: ${scraper.name}`);
         const results = scraper.name === 'funnel'

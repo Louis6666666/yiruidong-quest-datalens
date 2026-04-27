@@ -37,6 +37,13 @@ export const EngagementModel = {
     return rows.map(deserialize);
   },
 
+  findByDateRange(product_id: string, startDate: string, endDate: string): PanelEngagement[] {
+    const rows = getDb()
+      .prepare('SELECT * FROM panel_engagement WHERE product_id=? AND snapshot_date>=? AND snapshot_date<=? ORDER BY snapshot_date DESC')
+      .all(product_id, startDate, endDate) as any[];
+    return rows.map(deserialize);
+  },
+
   findByDate(product_id: string, snapshot_date: string): PanelEngagement | undefined {
     const row = getDb()
       .prepare('SELECT * FROM panel_engagement WHERE product_id=? AND snapshot_date=?')
@@ -49,19 +56,26 @@ export const EngagementModel = {
     getDb().prepare(`
       INSERT INTO panel_engagement (
         product_id, snapshot_date, period_days,
-        active_users, avg_time_per_user_minutes, avg_time_per_session_minutes,
+        active_users, new_users, retained_7d, retained_30d, resurrected_7d, resurrected_30d,
+        avg_time_per_user_minutes, avg_time_per_session_minutes,
         ts_active_users, ts_growth, ts_time_spent,
         retention_weekly_7d, retention_weekly_30d, retention_monthly_7d, retention_monthly_30d,
         kpis, run_id
       ) VALUES (
         @product_id, @snapshot_date, @period_days,
-        @active_users, @avg_time_per_user_minutes, @avg_time_per_session_minutes,
+        @active_users, @new_users, @retained_7d, @retained_30d, @resurrected_7d, @resurrected_30d,
+        @avg_time_per_user_minutes, @avg_time_per_session_minutes,
         @ts_active_users, @ts_growth, @ts_time_spent,
         @retention_weekly_7d, @retention_weekly_30d, @retention_monthly_7d, @retention_monthly_30d,
         @kpis, @run_id
       )
       ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
         active_users=excluded.active_users,
+        new_users=excluded.new_users,
+        retained_7d=excluded.retained_7d,
+        retained_30d=excluded.retained_30d,
+        resurrected_7d=excluded.resurrected_7d,
+        resurrected_30d=excluded.resurrected_30d,
         avg_time_per_user_minutes=excluded.avg_time_per_user_minutes,
         avg_time_per_session_minutes=excluded.avg_time_per_session_minutes,
         ts_active_users=excluded.ts_active_users,
@@ -71,7 +85,7 @@ export const EngagementModel = {
         retention_weekly_30d=excluded.retention_weekly_30d,
         retention_monthly_7d=excluded.retention_monthly_7d,
         retention_monthly_30d=excluded.retention_monthly_30d,
-        kpis=excluded.kpis,
+        kpis=COALESCE(excluded.kpis, panel_engagement.kpis),
         run_id=excluded.run_id
     `).run(data);
   },

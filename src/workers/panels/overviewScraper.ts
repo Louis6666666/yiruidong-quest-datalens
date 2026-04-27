@@ -38,6 +38,9 @@ interface OverviewDomData {
   rating_3_count?: number;
   rating_2_count?: number;
   rating_1_count?: number;
+  // Paid product fields
+  lifetime_copies_sold?: number;
+  lifetime_app_sales_revenue?: number;
 }
 
 /**
@@ -62,6 +65,13 @@ async function scrapeOverviewFromDom(page: Page): Promise<OverviewDomData> {
 
       const lifetimeUsersMatch = allText.match(/([\d,]+)\s*\n?\s*Lifetime active users/i);
       if (lifetimeUsersMatch) data['lifetime_active_users'] = lifetimeUsersMatch[1];
+
+      // Paid product metrics
+      const copiesSoldMatch = allText.match(/([\d,]+)\s*\n?\s*Lifetime copies sold/i);
+      if (copiesSoldMatch) data['lifetime_copies_sold'] = copiesSoldMatch[1];
+
+      const appSalesMatch = allText.match(/\$([\d,]+(?:\.\d+)?)\s*\n?\s*Lifetime app sales revenue/i);
+      if (appSalesMatch) data['lifetime_app_sales_revenue'] = appSalesMatch[1];
 
       // Average time spent per user
       const timeMatch = allText.match(/Average time spent per user[\s\S]*?([\d.]+)\s*Minutes/i)
@@ -226,6 +236,9 @@ function mapJsonResponses(responses: CapturedJsonResponse[]): Record<string, any
     ['ts_installs', ['app_installs_time_series', 'installs']],
     ['ts_active_users', ['active_user_data_time_series', 'active_users']],
     ['ts_avg_time', ['time_spent_data_time_series', 'time_spent']],
+    // Paid product time series
+    ['ts_copies_sold', ['copies_sold', 'app_copies_sold', 'units_sold']],
+    ['ts_app_sales_revenue', ['app_sales_revenue', 'app_revenue', 'base_app_revenue']],
   ];
 
   const result: Record<string, any> = {};
@@ -396,7 +409,7 @@ export const OverviewScraper: PanelScraper = {
       // Step 3: Extract time series from captured API responses
       // Trim to the requested date range — Meta's API returns ~30 days regardless
       const apiData = stripUndefined(mapJsonResponses(captured));
-      for (const key of ['ts_addon_revenue', 'ts_installs', 'ts_active_users', 'ts_avg_time'] as const) {
+      for (const key of ['ts_addon_revenue', 'ts_installs', 'ts_active_users', 'ts_avg_time', 'ts_copies_sold', 'ts_app_sales_revenue'] as const) {
         if (Array.isArray(apiData[key])) {
           apiData[key] = (apiData[key] as Array<{ date: string; value: number }>)
             .filter(p => p.date >= range.startDate && p.date <= range.endDate);

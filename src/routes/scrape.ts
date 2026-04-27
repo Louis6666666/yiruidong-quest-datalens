@@ -283,7 +283,7 @@ router.put('/scheduler', (req: Request, res: Response) => {
     const config = SchedulerConfigModel.update(update);
     reloadScheduler();
     logger.info('[scheduler] Config updated', config);
-    res.json({ ok: true, config, ...getSchedulerStatus() });
+    res.json({ ok: true, ...getSchedulerStatus() });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ ok: false, error: message });

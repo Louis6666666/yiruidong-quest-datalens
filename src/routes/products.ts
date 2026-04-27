@@ -48,13 +48,13 @@ router.get('/:id', (req: Request, res: Response) => {
  * Upsert a product (create or update)
  */
 router.post('/', (req: Request, res: Response) => {
-  const { id, name, platform, status, build_version, category, organization } = req.body;
+  const { id, name, platform, product_type, status, build_version, category, organization } = req.body;
   if (!id || !name) {
     res.status(400).json({ ok: false, error: 'id and name are required' });
     return;
   }
   try {
-    const product = ProductService.upsertProduct({ id, name, platform, status, build_version, category, organization });
+    const product = ProductService.upsertProduct({ id, name, platform, product_type, status, build_version, category, organization });
     res.status(201).json({ ok: true, data: product });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

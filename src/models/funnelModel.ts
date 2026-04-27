@@ -43,6 +43,23 @@ export const FunnelModel = {
     return rows.map(deserialize);
   },
 
+  findByDateRange(product_id: string, startDate: string, endDate: string, attribution?: string): PanelFunnel[] {
+    if (attribution) {
+      const rows = getDb()
+        .prepare(
+          'SELECT * FROM panel_funnel WHERE product_id=? AND snapshot_date>=? AND snapshot_date<=? AND attribution=? ORDER BY snapshot_date DESC',
+        )
+        .all(product_id, startDate, endDate, attribution) as any[];
+      return rows.map(deserialize);
+    }
+    const rows = getDb()
+      .prepare(
+        'SELECT * FROM panel_funnel WHERE product_id=? AND snapshot_date>=? AND snapshot_date<=? ORDER BY snapshot_date DESC',
+      )
+      .all(product_id, startDate, endDate) as any[];
+    return rows.map(deserialize);
+  },
+
   findByDate(product_id: string, snapshot_date: string, attribution?: string): PanelFunnel | undefined {
     if (attribution) {
       const row = getDb()

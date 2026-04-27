@@ -80,7 +80,13 @@ export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
   const addonEntitlements = rows(downloads, 'revenue_addon_entitlements');
   const addonItems = rows(downloads, 'revenue_addon_items');
 
-  return {
+  // Paid product CSVs (empty arrays for free_iap products)
+  const appSalesRevenue = rows(downloads, 'revenue_app_sales_revenue');
+  const copiesSold = rows(downloads, 'revenue_copies_sold');
+  const refunds = rows(downloads, 'revenue_refunds');
+  const refundsByReason = rows(downloads, 'revenue_refunds_by_reason');
+
+  const result: PanelRawData = {
     total_revenue: sumMoney(totalRevenue, 'Revenue (USD)'),
     total_refunds: sumMoney(totalRevenue, 'Refunds (USD)'),
     addon_revenue: sumMoney(addonRevenue, 'Revenue (USD)'),
@@ -116,6 +122,36 @@ export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
       first_time: parseInteger(row['First time entitlements']) ?? undefined,
     })),
   };
+
+  // Paid product fields
+  if (appSalesRevenue.length) {
+    result.app_sales_revenue = sumMoney(appSalesRevenue, 'Revenue (USD)');
+    result.ts_app_sales_revenue = appSalesRevenue.map(row => ({
+      date: row.Date,
+      value: parseMoney(row['Revenue (USD)']) ?? 0,
+    }));
+  }
+  if (copiesSold.length) {
+    result.ts_copies_sold = copiesSold.map(row => ({
+      date: row.Date,
+      value: parseInteger(row['Copies sold'] ?? row['Copies']) ?? 0,
+    }));
+  }
+  if (refunds.length) {
+    result.total_refunds = sumMoney(refunds, 'Refunds (USD)') || result.total_refunds;
+    result.ts_refunds = refunds.map(row => ({
+      date: row.Date,
+      value: parseMoney(row['Refunds (USD)']) ?? 0,
+    }));
+  }
+  if (refundsByReason.length) {
+    result.ts_refunds_by_reason = refundsByReason.map(row => ({
+      reason: row['Refund reason'] ?? row.Reason ?? '',
+      revenue: parseMoney(row['Revenue Lost (USD)']) ?? 0,
+    }));
+  }
+
+  return result;
 }
 
 export function mapAddonContentCsv(downloads: CsvDownload[]): PanelRawData {
@@ -126,9 +162,14 @@ export function mapAddonContentCsv(downloads: CsvDownload[]): PanelRawData {
   const sources = rows(downloads, 'addon_entitlement_sources');
   const items = rows(downloads, 'addon_items');
 
+  const firstTimeRows = firstRecurring.filter(r => r['Entitlement type']?.toLowerCase().includes('first'));
+  const bundleRows = rows(downloads, 'addon_time_series_bundles').filter(row => row.Date);
+
   return {
     total_revenue: sumMoney(entitlements, 'Revenue (USD)'),
     total_entitlements: sumInteger(entitlements, 'Entitlements'),
+    first_time_entitlements: sumInteger(firstTimeRows, 'Entitlements'),
+    total_bundles: sumInteger(bundleRows, 'Entitlements from Bundles') || sumInteger(bundleRows, 'Bundles') || sumInteger(bundleRows, 'Entitlements'),
     ts_entitlements: entitlements.map(row => ({
       date: row.Date,
       value: parseInteger(row.Entitlements) ?? 0,
@@ -137,7 +178,7 @@ export function mapAddonContentCsv(downloads: CsvDownload[]): PanelRawData {
       .filter(row => row.Date) // skip rows without Date (wrong CSV content)
       .map(row => ({
         date: row.Date,
-        value: parseInteger(row.Bundles ?? row.Entitlements) ?? 0,
+        value: parseInteger(row['Entitlements from Bundles'] ?? row.Bundles ?? row.Entitlements) ?? 0,
       })),
     ts_first_time_vs_recurring: groupFirstRecurring(firstRecurring),
     arpu: lastMoney(arpu, 'Average revenue per user (USD)'),
@@ -174,6 +215,11 @@ export function mapEngagementCsv(downloads: CsvDownload[]): PanelRawData {
 
   return {
     active_users: sumInteger(activeUsers, 'Active users'),
+    new_users: sumInteger(newUsers, 'New users'),
+    retained_7d: sumInteger(retained7d, 'Retained users'),
+    retained_30d: sumInteger(retained30d, 'Retained users'),
+    resurrected_7d: sumInteger(resurrected7d, 'Resurrected users'),
+    resurrected_30d: sumInteger(resurrected30d, 'Resurrected users'),
     avg_time_per_user_minutes: average(timeUser, 'Average Time Spent per User (minutes)'),
     avg_time_per_session_minutes: average(timeSession, 'Average Time Spent per Session (minutes)'),
     ts_active_users: activeUsers.map(row => ({ date: row.Date, value: parseInteger(row['Active users']) ?? 0 })),

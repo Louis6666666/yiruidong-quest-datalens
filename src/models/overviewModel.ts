@@ -30,6 +30,10 @@ function serialize(input: Partial<PanelOverviewInput>): Record<string, any> {
     ts_installs: input.ts_installs ? JSON.stringify(input.ts_installs) : null,
     ts_active_users: input.ts_active_users ? JSON.stringify(input.ts_active_users) : null,
     ts_avg_time: input.ts_avg_time ? JSON.stringify(input.ts_avg_time) : null,
+    lifetime_copies_sold: input.lifetime_copies_sold ?? null,
+    lifetime_app_sales_revenue: input.lifetime_app_sales_revenue ?? null,
+    ts_copies_sold: input.ts_copies_sold ? JSON.stringify(input.ts_copies_sold) : null,
+    ts_app_sales_revenue: input.ts_app_sales_revenue ? JSON.stringify(input.ts_app_sales_revenue) : null,
     run_id: input.run_id ?? null,
   };
 }
@@ -42,6 +46,8 @@ function deserialize(row: any): PanelOverview {
     ts_active_users: row.ts_active_users ? JSON.parse(row.ts_active_users) : undefined,
     ts_avg_time: row.ts_avg_time ? JSON.parse(row.ts_avg_time) : undefined,
     top_countries: row.top_countries ? JSON.parse(row.top_countries) : undefined,
+    ts_copies_sold: row.ts_copies_sold ? JSON.parse(row.ts_copies_sold) : undefined,
+    ts_app_sales_revenue: row.ts_app_sales_revenue ? JSON.parse(row.ts_app_sales_revenue) : undefined,
   };
 }
 
@@ -52,6 +58,15 @@ export const OverviewModel = {
         'SELECT * FROM panel_overview WHERE product_id=? ORDER BY snapshot_date DESC LIMIT ?',
       )
       .all(product_id, limit) as any[];
+    return rows.map(deserialize);
+  },
+
+  findByDateRange(product_id: string, startDate: string, endDate: string): PanelOverview[] {
+    const rows = getDb()
+      .prepare(
+        'SELECT * FROM panel_overview WHERE product_id=? AND snapshot_date>=? AND snapshot_date<=? ORDER BY snapshot_date DESC',
+      )
+      .all(product_id, startDate, endDate) as any[];
     return rows.map(deserialize);
   },
 
@@ -77,6 +92,7 @@ export const OverviewModel = {
           rating_5_count, rating_4_count, rating_3_count, rating_2_count, rating_1_count,
           top_countries,
           ts_addon_revenue, ts_installs, ts_active_users, ts_avg_time,
+          lifetime_copies_sold, lifetime_app_sales_revenue, ts_copies_sold, ts_app_sales_revenue,
           run_id
         ) VALUES (
           @product_id, @snapshot_date, @period_days,
@@ -87,6 +103,7 @@ export const OverviewModel = {
           @rating_5_count, @rating_4_count, @rating_3_count, @rating_2_count, @rating_1_count,
           @top_countries,
           @ts_addon_revenue, @ts_installs, @ts_active_users, @ts_avg_time,
+          @lifetime_copies_sold, @lifetime_app_sales_revenue, @ts_copies_sold, @ts_app_sales_revenue,
           @run_id
         )
         ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
@@ -109,6 +126,10 @@ export const OverviewModel = {
           ts_installs=excluded.ts_installs,
           ts_active_users=excluded.ts_active_users,
           ts_avg_time=excluded.ts_avg_time,
+          lifetime_copies_sold=excluded.lifetime_copies_sold,
+          lifetime_app_sales_revenue=excluded.lifetime_app_sales_revenue,
+          ts_copies_sold=excluded.ts_copies_sold,
+          ts_app_sales_revenue=excluded.ts_app_sales_revenue,
           run_id=excluded.run_id
       `)
       .run(data);

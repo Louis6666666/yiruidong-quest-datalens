@@ -44,6 +44,7 @@ export const FunnelScraper: PanelScraper = {
 
     return scrapeCapturedPanel(page, product, 'funnel', responses => ({
       attribution: options.funnelAttribution ?? 'last-touch surface',
+      delay_days: 3,
       reach: firstNumber(responses, ['reach']),
       clicks: firstNumber(responses, ['clicks', 'click']),
       conversions: firstNumber(responses, ['conversions', 'conversion']),

@@ -37,6 +37,13 @@ export const AddonContentModel = {
     return rows.map(deserialize);
   },
 
+  findByDateRange(product_id: string, startDate: string, endDate: string): PanelAddonContent[] {
+    const rows = getDb()
+      .prepare('SELECT * FROM panel_addon_content WHERE product_id=? AND snapshot_date>=? AND snapshot_date<=? ORDER BY snapshot_date DESC')
+      .all(product_id, startDate, endDate) as any[];
+    return rows.map(deserialize);
+  },
+
   findByDate(product_id: string, snapshot_date: string): PanelAddonContent | undefined {
     const row = getDb()
       .prepare('SELECT * FROM panel_addon_content WHERE product_id=? AND snapshot_date=?')
@@ -49,13 +56,13 @@ export const AddonContentModel = {
     getDb().prepare(`
       INSERT INTO panel_addon_content (
         product_id, snapshot_date, period_days,
-        total_revenue, total_entitlements,
+        total_revenue, total_entitlements, first_time_entitlements, total_bundles,
         ts_entitlements, ts_bundles, ts_first_time_vs_recurring,
         arpu, arppu, ts_arpu, ts_arppu,
         entitlement_sources, addon_items, kpis, run_id
       ) VALUES (
         @product_id, @snapshot_date, @period_days,
-        @total_revenue, @total_entitlements,
+        @total_revenue, @total_entitlements, @first_time_entitlements, @total_bundles,
         @ts_entitlements, @ts_bundles, @ts_first_time_vs_recurring,
         @arpu, @arppu, @ts_arpu, @ts_arppu,
         @entitlement_sources, @addon_items, @kpis, @run_id
@@ -63,6 +70,8 @@ export const AddonContentModel = {
       ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
         total_revenue=excluded.total_revenue,
         total_entitlements=excluded.total_entitlements,
+        first_time_entitlements=excluded.first_time_entitlements,
+        total_bundles=excluded.total_bundles,
         ts_entitlements=excluded.ts_entitlements,
         ts_bundles=excluded.ts_bundles,
         ts_first_time_vs_recurring=excluded.ts_first_time_vs_recurring,
@@ -70,7 +79,7 @@ export const AddonContentModel = {
         ts_arpu=excluded.ts_arpu, ts_arppu=excluded.ts_arppu,
         entitlement_sources=excluded.entitlement_sources,
         addon_items=excluded.addon_items,
-        kpis=excluded.kpis,
+        kpis=COALESCE(excluded.kpis, panel_addon_content.kpis),
         run_id=excluded.run_id
     `).run(data);
   },

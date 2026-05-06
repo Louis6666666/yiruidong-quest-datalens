@@ -523,6 +523,8 @@
   <span id="footer-note">5/5 panels scraped</span>
 </div>
 
+<script src="./periodUtils.js"></script>
+<script src="./chartUtils.js"></script>
 <script>
 let PRODUCT_ID = '23963943953294730';
 let currentProduct = null; // full product object from API
@@ -549,17 +551,10 @@ function filterByRange(rows) {
 
 /** Update period label and granularity text in header */
 function updatePeriodHeader() {
-  const source = allData.funnel || allData.revenue || allData.engagement || allData.overview;
-  if (!source) {
-    document.getElementById('period-label').textContent = 'No data';
-    return;
-  }
-
-  const wc = source._weekCount || 1;
-  document.getElementById('period-label').textContent =
-    `${wc} week${wc > 1 ? 's' : ''} selected`;
-  document.getElementById('granularity-label').textContent =
-    `${wc * 7} days · daily granularity`;
+  const wc = computeSelectedWeekCount(availableWeeks, selectedStartWeek, selectedEndWeek);
+  const labels = computePeriodLabels(wc);
+  document.getElementById('period-label').textContent = labels.periodLabel;
+  document.getElementById('granularity-label').textContent = labels.granularityLabel;
 }
 
 /** Format a local Date as YYYY-MM-DD without UTC conversion */
@@ -870,37 +865,7 @@ function baseChart(id) {
   return echarts.init(el, null, { renderer: 'canvas', backgroundColor: 'transparent' });
 }
 
-/**
- * Compute adaptive chart settings based on data point count.
- * Returns { axisLabel, dataZoom, gridBottom, showSymbol, symbolSize }.
- */
-function adaptiveChart(count) {
-  const result = { axisLabel: {}, dataZoom: [], gridBottom: 48, showSymbol: true, symbolSize: 4 };
-  if (count <= 31) {
-    // 1-4 weeks: show all labels normally
-    return result;
-  }
-  if (count <= 90) {
-    // 5-12 weeks: interval labels, smaller symbols
-    const interval = Math.ceil(count / 12) - 1;
-    result.axisLabel = { rotate: 30, interval };
-    result.showSymbol = false;
-    result.gridBottom = 56;
-    return result;
-  }
-  // 13-52 weeks (91-364 days): sparse labels, no symbols, add dataZoom
-  const interval = Math.ceil(count / 10) - 1;
-  result.axisLabel = { rotate: 45, interval };
-  result.showSymbol = false;
-  result.gridBottom = 88;
-  result.dataZoom = [
-    { type: 'slider', height: 20, bottom: 28, borderColor: '#2a2d3e', backgroundColor: '#1a1d2e',
-      fillerColor: 'rgba(59,130,246,0.15)', handleStyle: { color: '#3b82f6' },
-      textStyle: { color: '#64748b', fontSize: 10 }, dataBackground: { lineStyle: { color: '#3b82f6' }, areaStyle: { color: '#3b82f622' } },
-      start: Math.max(0, 100 - Math.round(90 / count * 100)), end: 100 },
-  ];
-  return result;
-}
+/** adaptiveChart is now in chartUtils.js — loaded via <script src> */
 
 function lineOpts(dates, series) {
   const adapt = adaptiveChart(dates.length);
@@ -967,27 +932,30 @@ function renderOverview() {
   const eng = allData.engagement;
   const addon = allData.addon;
 
+  // KPI source-of-truth: scraped DOM (platform header values) only.
+  // Lifetime cards (lifetime_installs / lifetime_active_users) come from the
+  // overview panel's own scraped scalars and stay; weekly KPIs render '—' when
+  // the scraper didn't capture them.
   const overviewKpis = [];
   if (isFreeReferral) {
-    // free_referral: merge lifetime + engagement KPIs into one row of 4
     overviewKpis.push(
       { label: 'Lifetime Installs', value: fmt(o.lifetime_installs), color: 'text-white' },
       { label: 'Lifetime Active Users', value: fmt(o.lifetime_active_users), color: 'text-white' },
-      { label: 'Active Users', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')) || (eng ? fmt(eng.active_users) : '—'), color: 'text-blue-400' },
-      { label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')) || (eng ? fmtMin(eng.avg_time_per_user_minutes) : '—'), color: 'text-purple-400' },
+      { label: 'Active Users', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')) || '—', color: 'text-blue-400' },
+      { label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')) || '—', color: 'text-purple-400' },
     );
   } else {
-    overviewKpis.push({ label: 'Total Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_total_revenue')) || (rev ? fmtUSD(rev.total_revenue) : '—'), color: 'text-green-400' });
+    overviewKpis.push({ label: 'Total Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_total_revenue')) || '—', color: 'text-green-400' });
     if (isPaidProduct) {
-      overviewKpis.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_app_sales_revenue')) || (rev ? fmtUSD(rev.app_sales_revenue) : '—'), color: 'text-green-400' });
+      overviewKpis.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_app_sales_revenue')) || '—', color: 'text-green-400' });
     }
-    overviewKpis.push({ label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_addon_revenue_usd')) || (rev ? fmtUSD(rev.addon_revenue) : '—'), color: 'text-green-400' });
+    overviewKpis.push({ label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(revKpis, 'revenue_addon_revenue_usd')) || '—', color: 'text-green-400' });
     if (isPaidProduct) {
-      overviewKpis.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(revKpis, 'revenue_refunds')) || (rev ? fmtUSD(rev.total_refunds) : '—'), color: 'text-red-400' });
-      overviewKpis.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(revKpis, 'revenue_copies_sold')) || (o.lifetime_copies_sold != null ? fmt(o.lifetime_copies_sold) : '—'), color: 'text-blue-400' });
+      overviewKpis.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(revKpis, 'revenue_refunds')) || '—', color: 'text-red-400' });
+      overviewKpis.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(revKpis, 'revenue_copies_sold')) || '—', color: 'text-blue-400' });
     }
-    overviewKpis.push({ label: 'Active Users', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')) || (eng ? fmt(eng.active_users) : '—'), color: 'text-blue-400' });
-    overviewKpis.push({ label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')) || (eng ? fmtMin(eng.avg_time_per_user_minutes) : '—'), color: 'text-purple-400' });
+    overviewKpis.push({ label: 'Active Users', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_active_users')) || '—', color: 'text-blue-400' });
+    overviewKpis.push({ label: 'Avg Time / User', value: kpiDisplayValue(getKpi(engKpis, 'engagement_kpi_avg_time_per_user')) || '—', color: 'text-purple-400' });
   }
   renderKpiCards('overview-kpi-row', overviewKpis);
 
@@ -1358,23 +1326,26 @@ function renderRevenue() {
   const r = allData.revenue;
   if (!r) return;
 
-  // ��─ KPI cards from scraped DOM values ──
+  // KPI source-of-truth: scraped DOM value only. No CSV-derived fallbacks.
+  // If a KPI wasn't captured by the scraper, render '—' rather than reduce
+  // the time-series CSV — mixing sources made the cards quietly diverge from
+  // the platform's own header values.
   const kpis = r.kpis;
   const isPaid = currentProduct && currentProduct.product_type === 'paid';
   const kpiItems = [
-    { label: 'Total Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_total_revenue')) || fmtUSD(r.total_revenue), color: 'text-green-400' },
+    { label: 'Total Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_total_revenue')) || '—', color: 'text-green-400' },
   ];
   if (isPaid) {
-    kpiItems.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_sales_revenue')) || fmtUSD(r.app_sales_revenue), color: 'text-green-400' });
-    kpiItems.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(kpis, 'revenue_copies_sold')) || (r.ts_copies_sold ? fmt(r.ts_copies_sold.reduce((s, d) => s + d.value, 0)) : '—'), color: 'text-blue-400' });
+    kpiItems.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_sales_revenue')) || '—', color: 'text-green-400' });
+    kpiItems.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(kpis, 'revenue_copies_sold')) || '—', color: 'text-blue-400' });
   }
   kpiItems.push(
-    { label: 'App Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_entitlements')) || fmt(r.total_entitlements), color: 'text-blue-400' },
-    { label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_revenue_usd')) || fmtUSD(r.addon_revenue), color: 'text-green-400' },
-    { label: 'Add-on Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_entitlements')) || fmt(r.total_entitlements), color: 'text-blue-400' },
+    { label: 'App Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_entitlements')) || '—', color: 'text-blue-400' },
+    { label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_revenue_usd')) || '—', color: 'text-green-400' },
+    { label: 'Add-on Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_entitlements')) || '—', color: 'text-blue-400' },
   );
   if (isPaid) {
-    kpiItems.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(kpis, 'revenue_refunds')) || fmtUSD(r.total_refunds), color: 'text-red-400' });
+    kpiItems.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(kpis, 'revenue_refunds')) || '—', color: 'text-red-400' });
   }
   renderKpiCards('revenue-kpi-row', kpiItems);
 
@@ -1522,17 +1493,17 @@ function renderEngagement() {
   const e = allData.engagement;
   if (!e) return;
 
-  // ── KPI cards: scraped DOM values (platform KPIs), CSV scalars as fallback ──
+  // KPI source-of-truth: scraped DOM only. No CSV-derived fallbacks.
   const kpis = e.kpis;
   renderKpiCards('engagement-kpi-row', [
-    { label: 'Active Users',       value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_active_users')) || fmt(e.active_users),         color: 'text-blue-400' },
-    { label: 'New Users',           value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_new_users')) || fmt(e.new_users),        color: 'text-green-400' },
-    { label: 'Avg Time / User',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_user')) || fmtMin(e.avg_time_per_user_minutes),    color: 'text-purple-400' },
-    { label: 'Avg Time / Session',  value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_session')) || fmtMin(e.avg_time_per_session_minutes), color: 'text-orange-400' },
-    { label: 'Retained (7d)',       value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_7_days')) || fmt(e.retained_7d),       color: 'text-cyan-400' },
-    { label: 'Retained (30d)',      value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_30_days')) || fmt(e.retained_30d),     color: 'text-cyan-400' },
-    { label: 'Resurrected (7d)',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_7_days')) || fmt(e.resurrected_7d),  color: 'text-yellow-400' },
-    { label: 'Resurrected (30d)',   value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_30_days')) || fmt(e.resurrected_30d), color: 'text-yellow-400' },
+    { label: 'Active Users',       value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_active_users')) || '—',         color: 'text-blue-400' },
+    { label: 'New Users',           value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_new_users')) || '—',        color: 'text-green-400' },
+    { label: 'Avg Time / User',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_user')) || '—',    color: 'text-purple-400' },
+    { label: 'Avg Time / Session',  value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_avg_time_per_session')) || '—', color: 'text-orange-400' },
+    { label: 'Retained (7d)',       value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_7_days')) || '—',       color: 'text-cyan-400' },
+    { label: 'Retained (30d)',      value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_retained_previous_30_days')) || '—',     color: 'text-cyan-400' },
+    { label: 'Resurrected (7d)',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_7_days')) || '—',  color: 'text-yellow-400' },
+    { label: 'Resurrected (30d)',   value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_30_days')) || '—', color: 'text-yellow-400' },
   ]);
 
   // ── 1. Active users (Daily) ──
@@ -1652,15 +1623,15 @@ function renderAddon() {
   const a = allData.addon;
   if (!a) return;
 
-  // ── KPI cards: scraped DOM values (platform KPIs), CSV scalars as fallback ──
+  // KPI source-of-truth: scraped DOM only. No CSV-derived fallbacks.
   const kpis = a.kpis;
   renderKpiCards('addon-kpi-row', [
-    { label: 'Add-on Revenue',         value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_revenue')) || fmtUSD(a.total_revenue),   color: 'text-green-400' },
-    { label: 'Entitlements',           value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_entitlements')) || fmt(a.total_entitlements),  color: 'text-blue-400' },
-    { label: 'Bundles',                value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_bundles')) || fmt(a.total_bundles),       color: 'text-blue-400' },
-    { label: 'First-time Entitlements', value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_first_time_vs_recurring')) || fmt(a.first_time_entitlements), color: 'text-purple-400' },
-    { label: 'ARPU',                   value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arpu')) || (a.arpu != null ? '$' + a.arpu.toFixed(2) : '—'), color: 'text-orange-400' },
-    { label: 'ARPPU',                  value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arppu')) || (a.arppu != null ? '$' + a.arppu.toFixed(2) : '—'), color: 'text-orange-400' },
+    { label: 'Add-on Revenue',         value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_revenue')) || '—',   color: 'text-green-400' },
+    { label: 'Entitlements',           value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_entitlements')) || '—',  color: 'text-blue-400' },
+    { label: 'Bundles',                value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_bundles')) || '—',       color: 'text-blue-400' },
+    { label: 'First-time Entitlements', value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_first_time_vs_recurring')) || '—', color: 'text-purple-400' },
+    { label: 'ARPU',                   value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arpu')) || '—', color: 'text-orange-400' },
+    { label: 'ARPPU',                  value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arppu')) || '—', color: 'text-orange-400' },
   ]);
 
   // ── Time series (5 tabs with deferred rendering) ──

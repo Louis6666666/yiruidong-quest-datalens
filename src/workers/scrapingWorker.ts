@@ -30,7 +30,15 @@ import { RateLimitError } from '@scraper/rateLimit';
 import { updateProgress, recordSuccess, recordError, resetProgress } from './backfillProgress';
 import type { PanelScrapeResult, ProductScrapeResult } from './types';
 import type { PanelName, Product } from '../types/panels';
-import type { AnalyticsDateRangeInput, FunnelAttribution } from '@scraper/analyticsCsvClient';
+import { getAnalyticsDateRange, type AnalyticsDateRangeInput, type FunnelAttribution } from '@scraper/analyticsCsvClient';
+
+/**
+ * Meta only emits real funnel last-touch attribution data from 2025-11-11
+ * onward. Earlier weeks return a last-30-days fallback that pollutes the DB
+ * (see project_funnel_page_broken.md / 2026-04-29 postmortem). Skip the
+ * last-touch download for any snapshot_date before this cutoff.
+ */
+const LAST_TOUCH_DATA_AVAILABLE_FROM = '2025-11-11';
 import type { ProductDateRange } from '../scripts/backfillPlanner';
 
 /**
@@ -495,9 +503,22 @@ export const ScrapingWorker = {
     scraper: import('./types').PanelScraper,
     options: WorkerRunOptions,
   ): Promise<PanelScrapeResult[]> {
-    const attributions: FunnelAttribution[] = options.funnelAttributions?.length
+    const requested: FunnelAttribution[] = options.funnelAttributions?.length
       ? options.funnelAttributions
       : ['last-touch surface', 'event surface'];
+
+    const { snapshotDate } = getAnalyticsDateRange(options.dateRange);
+    const attributions = requested.filter(attr => {
+      if (attr === 'last-touch surface' && snapshotDate < LAST_TOUCH_DATA_AVAILABLE_FROM) {
+        logger.info('Skipping last-touch funnel scrape — pre-cutoff week', {
+          productId: product.id,
+          snapshotDate,
+          cutoff: LAST_TOUCH_DATA_AVAILABLE_FROM,
+        });
+        return false;
+      }
+      return true;
+    });
 
     const results: PanelScrapeResult[] = [];
     for (const funnelAttribution of attributions) {

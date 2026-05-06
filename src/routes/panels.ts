@@ -63,10 +63,12 @@ router.get('/:productId/weeks', (req: Request, res: Response) => {
     const panel = req.query.panel as string | undefined;
     let weeks: string[];
 
+    // period_days=7 only — legacy 28-day monthly snapshots would poison
+    // the "latest week" default selection (see panel_engagement etc.)
     if (panel && panel in PANEL_TABLES) {
       const table = PANEL_TABLES[panel as PanelName];
       const rows = getDb()
-        .prepare(`SELECT DISTINCT snapshot_date FROM ${table} WHERE product_id=? ORDER BY snapshot_date DESC`)
+        .prepare(`SELECT DISTINCT snapshot_date FROM ${table} WHERE product_id=? AND period_days=7 ORDER BY snapshot_date DESC`)
         .all(productId) as { snapshot_date: string }[];
       weeks = rows.map(r => r.snapshot_date);
     } else {
@@ -74,11 +76,11 @@ router.get('/:productId/weeks', (req: Request, res: Response) => {
       const rows = getDb()
         .prepare(`
           SELECT DISTINCT snapshot_date FROM (
-            SELECT snapshot_date FROM panel_overview WHERE product_id=?
-            UNION SELECT snapshot_date FROM panel_funnel WHERE product_id=?
-            UNION SELECT snapshot_date FROM panel_revenue WHERE product_id=?
-            UNION SELECT snapshot_date FROM panel_addon_content WHERE product_id=?
-            UNION SELECT snapshot_date FROM panel_engagement WHERE product_id=?
+            SELECT snapshot_date FROM panel_overview      WHERE product_id=? AND period_days=7
+            UNION SELECT snapshot_date FROM panel_funnel       WHERE product_id=? AND period_days=7
+            UNION SELECT snapshot_date FROM panel_revenue      WHERE product_id=? AND period_days=7
+            UNION SELECT snapshot_date FROM panel_addon_content WHERE product_id=? AND period_days=7
+            UNION SELECT snapshot_date FROM panel_engagement   WHERE product_id=? AND period_days=7
           ) ORDER BY snapshot_date DESC
         `)
         .all(productId, productId, productId, productId, productId) as { snapshot_date: string }[];
@@ -115,11 +117,12 @@ router.get('/:productId/all', (req: Request, res: Response) => {
 
   try {
     if (startDate && endDate) {
-      const overview = aggregateSnapshots(OverviewModel.findByDateRange(productId, startDate, endDate));
-      const funnel = aggregateSnapshots(FunnelModel.findByDateRange(productId, startDate, endDate));
-      const revenue = aggregateSnapshots(RevenueModel.findByDateRange(productId, startDate, endDate));
-      const addonContent = aggregateSnapshots(AddonContentModel.findByDateRange(productId, startDate, endDate));
-      const engagement = aggregateSnapshots(EngagementModel.findByDateRange(productId, startDate, endDate));
+      const range = { startDate, endDate };
+      const overview = aggregateSnapshots(OverviewModel.findByDateRange(productId, startDate, endDate), range);
+      const funnel = aggregateSnapshots(FunnelModel.findByDateRange(productId, startDate, endDate), range);
+      const revenue = aggregateSnapshots(RevenueModel.findByDateRange(productId, startDate, endDate), range);
+      const addonContent = aggregateSnapshots(AddonContentModel.findByDateRange(productId, startDate, endDate), range);
+      const engagement = aggregateSnapshots(EngagementModel.findByDateRange(productId, startDate, endDate), range);
 
       res.json({
         ok: true,
@@ -203,7 +206,7 @@ router.get('/:productId/funnel', (req: Request, res: Response) => {
     let data: any[];
     if (startDate && endDate) {
       const snapshots = FunnelModel.findByDateRange(productId, startDate, endDate, attribution);
-      const aggregated = aggregateSnapshots(snapshots);
+      const aggregated = aggregateSnapshots(snapshots, { startDate, endDate });
       data = aggregated ? [aggregated] : [];
     } else {
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
@@ -255,7 +258,7 @@ function handlePanelGet(req: Request, res: Response, panel: PanelName) {
     let data: any[];
     if (startDate && endDate) {
       const snapshots = model.findByDateRange(productId, startDate, endDate);
-      const aggregated = aggregateSnapshots(snapshots);
+      const aggregated = aggregateSnapshots(snapshots, { startDate, endDate });
       data = aggregated ? [aggregated] : [];
     } else {
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);

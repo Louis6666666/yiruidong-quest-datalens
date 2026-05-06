@@ -9,6 +9,7 @@ import type { Page } from 'playwright';
 import type { Product } from '../../types/panels';
 import type { PanelScrapeOptions, PanelScraper, PanelScrapeResult } from '../types';
 import { downloadFunnelCsvs, getAnalyticsDateRange } from '@scraper/analyticsCsvClient';
+import { RateLimitError } from '@scraper/rateLimit';
 import { firstNumber, scrapeCapturedPanel } from './shared';
 import { mapFunnelCsv } from './csvMappers';
 
@@ -38,7 +39,8 @@ export const FunnelScraper: PanelScraper = {
         downloads: result.downloads,
         duration_ms: Date.now() - start,
       };
-    } catch {
+    } catch (err) {
+      if (err instanceof RateLimitError) throw err;
       // Fall back to dashboard JSON capture below.
     }
 

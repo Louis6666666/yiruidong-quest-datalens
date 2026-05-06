@@ -25,10 +25,31 @@ interface PersistResult {
 /**
  * Persist scraped panel data to the database.
  * Maps raw scraper output to the correct model's upsert() input.
+ *
+ * Empty-CSV guard: if a CSV-bearing panel returns 0 downloads or every
+ * download is empty, throw instead of writing an all-zero panel row. The
+ * Pixel Dungeon 2025-11-02 incident wrote `total_revenue=0` because the
+ * scraper got back no CSVs and the persister silently mapped that to a
+ * "row exists, all zeros" record — which then made `panelHasData` skip
+ * the week forever on resume. Treating this as a hard failure forces a
+ * retry on the next tick and surfaces the issue in run status.
  */
 export function persistPanelData(result: PanelScrapeResult, runId: string): PersistResult {
   if (!result.success || !result.data) {
     return { panel: result.panel, success: false, error: result.error ?? 'No data' };
+  }
+
+  // Overview is the only panel that legitimately has no CSV downloads
+  // (it uses the dashboard JSON capture path). Every other panel must
+  // produce at least one non-empty CSV.
+  if (result.panel !== 'overview') {
+    const downloads = result.downloads ?? [];
+    const hasContent = downloads.some(dl => (dl.content ?? '').trim().length > 0);
+    if (!hasContent) {
+      const msg = `${result.panel} produced ${downloads.length} CSVs, none with content — refusing to persist all-zero row`;
+      logger.warn(`[persist] ${msg} (product=${result.data.product_id} snapshot=${result.data.snapshot_date})`);
+      return { panel: result.panel, success: false, error: msg };
+    }
   }
 
   try {

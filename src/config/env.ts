@@ -20,14 +20,14 @@ export const env = {
   META_EMAIL: optional('META_EMAIL'),
   META_PASSWORD: optional('META_PASSWORD'),
 
-  DB_PATH: optional('DB_PATH', path.resolve(process.cwd(), 'data/quest_datalens.db')),
+  DB_PATH: optional('DB_PATH', path.resolve(process.cwd(), 'data/datalens.sqlite')),
   COOKIES_PATH: optional('COOKIES_PATH', path.resolve(process.cwd(), 'data/cookies.json')),
   SCREENSHOTS_DIR: optional('SCREENSHOTS_DIR', path.resolve(process.cwd(), 'data/screenshots')),
   SCRAPER_CAPTURE_DIR: optional('SCRAPER_CAPTURE_DIR', path.resolve(process.cwd(), 'data/captures')),
 
   SCRAPER_HEADLESS: optional('SCRAPER_HEADLESS', 'true') === 'true',
   SCRAPER_TIMEOUT_MS: parseInt(optional('SCRAPER_TIMEOUT_MS', '60000'), 10),
-  SCRAPER_PERIOD_DAYS: parseInt(optional('SCRAPER_PERIOD_DAYS', '28'), 10),
+  SCRAPER_PERIOD_DAYS: parseInt(optional('SCRAPER_PERIOD_DAYS', '7'), 10),
   SCRAPER_START_DATE: optional('SCRAPER_START_DATE'),
   SCRAPER_END_DATE: optional('SCRAPER_END_DATE'),
   SCRAPER_CAPTURE_DIAGNOSTICS: optional('SCRAPER_CAPTURE_DIAGNOSTICS', 'true') === 'true',

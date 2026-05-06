@@ -1,12 +1,17 @@
 import { Router, Request, Response } from 'express';
-import { ScrapingWorker } from '@workers/scrapingWorker';
+import { ScrapingWorker, getScrapingWorkerStatus } from '@workers/scrapingWorker';
 import { CollectionRunModel } from '@models/collectionRunModel';
+import { ProductModel } from '@models/productModel';
 import { logger } from '@config/logger';
 import { runWeeklyCollection, getSchedulerStatus, reloadScheduler } from '@workers/scheduler';
 import { SchedulerConfigModel } from '@models/schedulerConfigModel';
+import { disallowedPanels } from '@workers/productPanelMatrix';
 import type { PanelName } from '../types/panels';
 import type { FunnelAttribution } from '@scraper/analyticsCsvClient';
+import type { ProductDateRange } from '../scripts/backfillPlanner';
 import { addDays, formatDate, parseLocalDate } from '@scraper/analyticsCsvClient';
+import { RateLimitError, withRateLimitRetry } from '@scraper/rateLimit';
+import { getCooldownState, jitter } from '@scraper/pacing';
 
 const router = Router();
 
@@ -22,24 +27,63 @@ const router = Router();
  */
 router.post('/run', async (req: Request, res: Response) => {
   try {
-    const { productIds, panels } = req.body as {
+    const { productIds, panels, dateRange, productDateRanges, funnelAttributions, forceRecollect } = req.body as {
       productIds?: string[];
       panels?: PanelName[];
       dateRange?: { startDate?: string; endDate?: string };
+      productDateRanges?: { productId: string; dateRanges: ProductDateRange[] }[];
       funnelAttributions?: FunnelAttribution[];
-    };
-    const { dateRange, funnelAttributions } = req.body as {
-      dateRange?: { startDate?: string; endDate?: string };
-      funnelAttributions?: FunnelAttribution[];
+      forceRecollect?: boolean;
     };
 
-    logger.info('Scrape run triggered', { productIds, panels, dateRange, funnelAttributions });
+    logger.info('Scrape run triggered', { productIds, panels, dateRange, productDateRanges, funnelAttributions, forceRecollect });
+
+    const workerStatus = getScrapingWorkerStatus();
+    if (workerStatus.running) {
+      res.status(409).json({
+        ok: false,
+        error: `ScrapingWorker already running since ${workerStatus.startedAt}`,
+        worker: workerStatus,
+      });
+      return;
+    }
+
+    const cd = getCooldownState();
+    if (cd.active) {
+      res.status(429).json({
+        ok: false,
+        error: `Cooldown active: ${Math.round(cd.remainingMs / 60_000)}m remaining`,
+        cooldown: cd,
+      });
+      return;
+    }
+
+    // Validate panel × product_type combinations when caller pinned both.
+    if (panels?.length && productIds?.length) {
+      for (const pid of productIds) {
+        const product = ProductModel.findById(pid);
+        if (!product) {
+          res.status(404).json({ ok: false, error: `Product not found: ${pid}` });
+          return;
+        }
+        const bad = disallowedPanels(product.product_type, panels);
+        if (bad.length === panels.length) {
+          res.status(400).json({
+            ok: false,
+            error: `Product ${pid} (${product.product_type}) does not support any of the requested panels: ${bad.join(', ')}`,
+          });
+          return;
+        }
+      }
+    }
 
     const results = await ScrapingWorker.run({
       productIds,
       panels,
       dateRange,
+      productDateRanges,
       funnelAttributions,
+      forceRecollect,
     });
 
     const summary = results.map(r => ({
@@ -74,7 +118,6 @@ router.get('/runs', (req: Request, res: Response) => {
       runs = CollectionRunModel.findByProduct(productId as string, limitNum);
     } else {
       // Get latest runs across all products
-      const { ProductModel } = require('@models/productModel');
       const products = ProductModel.findAll();
       runs = products.flatMap((p: any) =>
         CollectionRunModel.findByProduct(p.id, 5),
@@ -117,7 +160,12 @@ router.post('/backfill', async (req: Request, res: Response) => {
       panels,
       productIds,
       funnelAttributions,
-      delayBetweenWeeksMs = 10_000,
+      forceRecollect,
+      // Default 5–10 minutes (jittered) — a real human picking a different week
+      // takes a moment to think, scroll, click. The previous 10s default is what
+      // got the account rate-limited on 2026-04-27. Pass an explicit value to
+      // override (e.g. 0 to remove pacing for a one-off rebuild).
+      delayBetweenWeeksMs = jitter(300_000, 600_000),
     } = req.body as {
       weeks?: number;
       startDate?: string;
@@ -125,6 +173,7 @@ router.post('/backfill', async (req: Request, res: Response) => {
       panels?: PanelName[];
       productIds?: string[];
       funnelAttributions?: FunnelAttribution[];
+      forceRecollect?: boolean;
       delayBetweenWeeksMs?: number;
     };
 
@@ -205,23 +254,61 @@ router.post('/backfill', async (req: Request, res: Response) => {
       results: Awaited<ReturnType<typeof ScrapingWorker.run>>;
     }> = [];
 
+    let abortedAt: { week: string; error: string } | null = null;
+    // Long backfills (hours) outlive Meta's session lifetime. Re-validate every
+    // ~30 minutes so cookie expiry surfaces as a clean abort, not 50 silent
+    // failures. The ScrapingWorker still uses skipAuthCheck=true to avoid
+    // re-validating per-week (which itself launches a browser).
+    let lastAuthCheckAt = Date.now();
+    const AUTH_REVALIDATE_INTERVAL_MS = 30 * 60_000;
+
     for (let i = 0; i < weekIntervals.length; i++) {
       const week = weekIntervals[i];
       logger.info(`Backfill week ${i + 1}/${weekIntervals.length}: ${week.label}`);
 
-      const results = await ScrapingWorker.run({
-        panels,
-        productIds,
-        dateRange: { startDate: week.startDate, endDate: week.endDate },
-        funnelAttributions,
-        skipAuthCheck: true,
-      });
+      if (Date.now() - lastAuthCheckAt > AUTH_REVALIDATE_INTERVAL_MS) {
+        const status = await AuthService.getStatus();
+        lastAuthCheckAt = Date.now();
+        if (!status.loggedIn) {
+          abortedAt = { week: week.startDate, error: 'Auth session expired mid-backfill' };
+          logger.error(`Backfill aborted at week ${week.label}: auth expired (re-login required)`);
+          break;
+        }
+      }
 
-      allResults.push({ week: week.label, results });
+      try {
+        const results = await withRateLimitRetry(
+          () => ScrapingWorker.run({
+            panels,
+            productIds,
+            dateRange: { startDate: week.startDate, endDate: week.endDate },
+            funnelAttributions,
+            forceRecollect,
+            skipAuthCheck: true,
+          }),
+          {
+            onRetry: (attempt, delayMs) => {
+              logger.warn(`Backfill week ${week.label}: retry ${attempt} after ${Math.round(delayMs / 1000)}s`);
+            },
+          },
+        );
+        allResults.push({ week: week.label, results });
+      } catch (err) {
+        if (err instanceof RateLimitError) {
+          abortedAt = { week: week.startDate, error: err.message };
+          logger.error(`Backfill aborted at week ${week.label} after retries: ${err.message}`);
+          break;
+        }
+        throw err;
+      }
 
-      // Delay between weeks to avoid rate limiting (skip delay after last week)
+      // Delay between weeks to avoid rate limiting (skip delay after last week).
+      // Re-jitter per-week so we never hit the next week at exactly the same
+      // cadence — looks more like a human picking a date than a bot.
       if (i < weekIntervals.length - 1 && delayBetweenWeeksMs > 0) {
-        await new Promise(resolve => setTimeout(resolve, delayBetweenWeeksMs));
+        const wait = jitter(delayBetweenWeeksMs * 0.8, delayBetweenWeeksMs * 1.2);
+        logger.info(`[backfill] week ${i + 1} done; pausing ${Math.round(wait / 1000)}s`);
+        await new Promise(resolve => setTimeout(resolve, wait));
       }
     }
 
@@ -237,10 +324,26 @@ router.post('/backfill', async (req: Request, res: Response) => {
       })),
     }));
 
-    const totalWeeks = summary.length;
+    const totalWeeks = weekIntervals.length;
+    const completedWeeks = summary.length;
     const successWeeks = summary.filter(s =>
       s.products.every(p => p.status === 'success'),
     ).length;
+
+    if (abortedAt) {
+      logger.warn(`Backfill aborted: ${completedWeeks}/${totalWeeks} weeks done; rate-limited at ${abortedAt.week}`);
+      res.status(503).json({
+        ok: false,
+        error: `Rate-limited; aborted at week starting ${abortedAt.week}`,
+        rateLimitedAt: abortedAt.week,
+        completedWeeks,
+        totalWeeks,
+        successWeeks,
+        resumeFrom: abortedAt.week,
+        data: summary,
+      });
+      return;
+    }
 
     logger.info(`Backfill complete: ${successWeeks}/${totalWeeks} weeks fully successful`);
 
@@ -262,7 +365,7 @@ router.post('/backfill', async (req: Request, res: Response) => {
  * Get the scheduler status and config.
  */
 router.get('/scheduler', (_req: Request, res: Response) => {
-  res.json({ ok: true, ...getSchedulerStatus() });
+  res.json({ ok: true, ...getSchedulerStatus(), cooldown: getCooldownState() });
 });
 
 /**
@@ -299,6 +402,16 @@ router.post('/trigger', async (_req: Request, res: Response) => {
   const status = getSchedulerStatus();
   if (status.running) {
     res.json({ ok: false, error: 'A collection run is already in progress' });
+    return;
+  }
+
+  const cd = getCooldownState();
+  if (cd.active) {
+    res.status(429).json({
+      ok: false,
+      error: `Cooldown active: ${Math.round(cd.remainingMs / 60_000)}m remaining`,
+      cooldown: cd,
+    });
     return;
   }
 

@@ -341,7 +341,8 @@ export async function loginToMetaDashboard(): Promise<LoginResult> {
       screenshotPath,
     };
   } finally {
-    await page.close();
+    await page.close().catch(() => undefined);
+    await context.close().catch(() => undefined);
   }
 }
 
@@ -396,7 +397,8 @@ export async function checkLoginStatus(): Promise<{ loggedIn: boolean; url?: str
     logger.error('Status check failed', { error: String(err) });
     return { loggedIn: false };
   } finally {
-    await page.close();
+    await page.close().catch(() => undefined);
+    await context.close().catch(() => undefined);
   }
 }
 

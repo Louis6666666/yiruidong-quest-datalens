@@ -30,19 +30,21 @@ export const CookieManager = {
   },
 
   load(): PlaywrightCookie[] | null {
-    // Try DB first, fallback to file
+    // Prefer the cookie file over the DB cache. `import-chrome-cookies.ts` and
+    // ad-hoc rotations write to the file only, so DB-first would return stale
+    // cookies after a manual refresh and silently break the next scrape.
+    if (fs.existsSync(env.COOKIES_PATH)) {
+      try {
+        const cookies = JSON.parse(fs.readFileSync(env.COOKIES_PATH, 'utf8')) as PlaywrightCookie[];
+        if (CookieManager.isValid(cookies)) return cookies;
+      } catch {
+        // fall through to DB fallback
+      }
+    }
     const session = AuthSessionModel.getLatest();
     if (session?.cookies) {
       try {
         const cookies = JSON.parse(session.cookies) as PlaywrightCookie[];
-        if (CookieManager.isValid(cookies)) return cookies;
-      } catch {
-        // ignore
-      }
-    }
-    if (fs.existsSync(env.COOKIES_PATH)) {
-      try {
-        const cookies = JSON.parse(fs.readFileSync(env.COOKIES_PATH, 'utf8')) as PlaywrightCookie[];
         if (CookieManager.isValid(cookies)) return cookies;
       } catch {
         // ignore

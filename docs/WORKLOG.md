@@ -12,6 +12,14 @@ The current validation target is product `23963943953294730` (Lethal Animal) for
 
 The previous Codex session stopped because the conversation context became very large and pre-sampling remote compaction failed. Keep durable context in this file and avoid relying on chat history.
 
+## ML Model Discussion
+
+The current pre-implementation discussion for the data-driven diagnosis, attribution, and revenue forecasting system is recorded in:
+
+- `docs/ml-model-discussion-2026-05-06.md`
+
+Continue from that note before starting implementation. The focus is traditional machine learning / statistical modeling, not using an LLM to process the metric data.
+
 ## Implemented Backend Shape
 
 - Express + TypeScript backend under `src/`.

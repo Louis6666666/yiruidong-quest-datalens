@@ -2,6 +2,7 @@ import type { Page } from 'playwright';
 import { env } from '@config/env';
 import { captureDashboardPanel, getSnapshotDate, type CapturedJsonResponse } from '@scraper/dashboardClient';
 import { getAnalyticsDateRange } from '@scraper/analyticsCsvClient';
+import { RateLimitError } from '@scraper/rateLimit';
 import type { PanelName, Product } from '../../types/panels';
 import type { PanelRawData, PanelScrapeOptions, PanelScrapeResult } from '../types';
 
@@ -47,6 +48,7 @@ export async function scrapeCapturedPanel(
       duration_ms: Date.now() - start,
     };
   } catch (err) {
+    if (err instanceof RateLimitError) throw err;
     return {
       panel,
       success: false,

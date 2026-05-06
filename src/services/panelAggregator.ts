@@ -23,7 +23,15 @@ const ARRAY_MERGE_KEYS = ['surface_totals', 'addon_items', 'entitlement_sources'
 
 const RATING_COUNT_KEYS = ['rating_5_count', 'rating_4_count', 'rating_3_count', 'rating_2_count', 'rating_1_count'];
 
-export function aggregateSnapshots<T extends Record<string, any>>(snapshots: T[]): (T & { _weekCount: number; _startDate: string; _endDate: string }) | null {
+interface AggregateOptions {
+  startDate?: string;
+  endDate?: string;
+}
+
+export function aggregateSnapshots<T extends Record<string, any>>(
+  snapshots: T[],
+  options: AggregateOptions = {},
+): (T & { _weekCount: number; _startDate: string; _endDate: string }) | null {
   if (!snapshots || !snapshots.length) return null;
 
   const sorted = [...snapshots].sort((a, b) => b.snapshot_date.localeCompare(a.snapshot_date));
@@ -45,6 +53,9 @@ export function aggregateSnapshots<T extends Record<string, any>>(snapshots: T[]
       if (!Array.isArray(arr)) continue;
       for (const row of arr) {
         if (!row.date) continue;
+        const dateKey = String(row.date).slice(0, 10);
+        if (options.startDate && dateKey < options.startDate) continue;
+        if (options.endDate && dateKey > options.endDate) continue;
         const extra = row.type || row.grant_reason || row['Entitlement type'] || '';
         const mapKey = row.date + '||' + extra;
         byKey.set(mapKey, row);

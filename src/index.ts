@@ -71,6 +71,13 @@ async function main() {
       logger.info(`  POST /api/scrape/backfill`);
     });
 
+    // Historical backfill uses POST /api/scrape/run synchronously. Product-first
+    // batches can run for hours, so keep the HTTP socket open well beyond a
+    // single product batch. The tick script still enforces its own timeout.
+    server.requestTimeout = 12 * 60 * 60_000;
+    server.headersTimeout = 12 * 60 * 60_000 + 60_000;
+    server.timeout = 12 * 60 * 60_000;
+
     // Graceful shutdown
     const { stopWeeklyScheduler } = await import('@workers/scheduler');
     const shutdown = async (signal: string) => {

@@ -22,6 +22,9 @@ export const RawDownloadModel = {
     if (records.length === 0) return;
 
     const db = getDb();
+    // Skip the UPDATE entirely when the new CSV is byte-for-byte identical to
+    // what we already have — preserves the original downloaded_at/run_id for
+    // audit and avoids unnecessary writes.
     const stmt = db.prepare(`
       INSERT INTO raw_downloads
         (product_id, panel, snapshot_date, period_days, label, filename, content, content_hash, downloaded_at, run_id)
@@ -33,6 +36,7 @@ export const RawDownloadModel = {
         content_hash=excluded.content_hash,
         downloaded_at=excluded.downloaded_at,
         run_id=excluded.run_id
+      WHERE raw_downloads.content_hash IS NULL OR raw_downloads.content_hash != excluded.content_hash
     `);
 
     const tx = db.transaction((rows: RawDownloadRecord[]) => {

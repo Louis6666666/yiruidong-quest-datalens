@@ -83,7 +83,3 @@ export function parsePercent(value: string | undefined): number | undefined {
   const parsed = parseNumber(value);
   return parsed === undefined ? undefined : parsed / 100;
 }
-
-export function requireNumber(value: string | undefined): number {
-  return parseNumber(value) ?? 0;
-}

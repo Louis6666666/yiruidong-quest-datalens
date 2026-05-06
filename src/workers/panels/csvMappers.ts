@@ -1,6 +1,7 @@
 import type { CsvDownload } from '@scraper/analyticsCsvClient';
 import { parseCsv, parseInteger, parseMoney, parsePercent } from '@scraper/csvUtils';
 import type { FunnelAttribution } from '@scraper/analyticsCsvClient';
+import { logger } from '@config/logger';
 import type { PanelRawData } from '../types';
 import type { RetentionData } from '../../types/panels';
 
@@ -8,8 +9,8 @@ export function mapFunnelCsv(
   downloads: CsvDownload[],
   attribution: FunnelAttribution = 'last-touch surface',
 ): PanelRawData {
-  const surfaces = rows(downloads, 'funnel_events_by_surface_totals');
-  const surfaceRates = rows(downloads, 'funnel_events_by_surface_conversion_rates');
+  const surfaces = rows(downloads, 'funnel_events_by_surface_totals', ['Surface', 'Reach', 'Clicks', 'Conversions']);
+  const surfaceRates = rows(downloads, 'funnel_events_by_surface_conversion_rates', ['Surface', 'Reach to click rate', 'Click to conversion rate']);
   const reachTs = rows(downloads, 'funnel_time_series_reach');
   const clicksTs = rows(downloads, 'funnel_time_series_clicks');
   const conversionsTs = rows(downloads, 'funnel_time_series_conversions');
@@ -22,13 +23,32 @@ export function mapFunnelCsv(
   const allTotals = surfaces.find(r => r.Surface?.toLowerCase() === 'all');
   const allRates = surfaceRates.find(r => r.Surface?.toLowerCase() === 'all');
 
+  // Fallback to summing the time-series when the surface_totals CSV is
+  // missing the absolute columns (the "rates content under totals label"
+  // bug fixed 2026-04-30 — the tab-click guard catches it at scrape time,
+  // but old captures and any future regression land here).
+  const reachFromTotals = parseInteger(allTotals?.Reach);
+  const clicksFromTotals = parseInteger(allTotals?.Clicks);
+  const conversionsFromTotals = parseInteger(allTotals?.Conversions);
+  const wishlistAddsFromTotals = parseInteger(allTotals?.['App adds to wishlist']);
+  const totalsHasAbsolutes = reachFromTotals != null && clicksFromTotals != null;
+  if (!totalsHasAbsolutes) {
+    logger.warn(
+      `[funnel] surface_totals missing absolute columns (got: ${Object.keys(allTotals ?? {}).join(',')}) — falling back to time-series sums`,
+    );
+  }
+  const reach = reachFromTotals ?? sumInteger(reachTs, 'Reach');
+  const clicks = clicksFromTotals ?? sumInteger(clicksTs, 'Clicks');
+  const conversions = conversionsFromTotals ?? sumInteger(conversionsTs, 'Conversions');
+  const wishlistAdds = wishlistAddsFromTotals ?? sumInteger(wishlistAddsTs, 'App adds to wishlist');
+
   return {
     attribution,
     delay_days: 3,
-    reach: parseInteger(allTotals?.Reach) ?? null,
-    clicks: parseInteger(allTotals?.Clicks) ?? null,
-    conversions: parseInteger(allTotals?.Conversions) ?? null,
-    wishlist_adds: parseInteger(allTotals?.['App adds to wishlist']) ?? null,
+    reach,
+    clicks,
+    conversions,
+    wishlist_adds: wishlistAdds,
     reach_to_click_rate: parsePercent(allRates?.['Reach to click rate']) ?? null,
     click_to_conversion_rate: parsePercent(allRates?.['Click to conversion rate']) ?? null,
     reach_to_conversion_rate: parsePercent(allRates?.['Reach to conversion rate']) ?? null,
@@ -74,9 +94,9 @@ export function mapFunnelCsv(
 }
 
 export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
-  const totalRevenue = rows(downloads, 'revenue_total_revenue');
-  const entitlements = rows(downloads, 'revenue_app_entitlements');
-  const addonRevenue = rows(downloads, 'revenue_addon_revenue_usd');
+  const totalRevenue = rows(downloads, 'revenue_total_revenue', ['Date', 'Revenue (USD)']);
+  const entitlements = rows(downloads, 'revenue_app_entitlements', ['Date', 'Entitlement Grant Count']);
+  const addonRevenue = rows(downloads, 'revenue_addon_revenue_usd', ['Date', 'Revenue (USD)']);
   const addonEntitlements = rows(downloads, 'revenue_addon_entitlements');
   const addonItems = rows(downloads, 'revenue_addon_items');
 
@@ -200,7 +220,7 @@ export function mapAddonContentCsv(downloads: CsvDownload[]): PanelRawData {
 }
 
 export function mapEngagementCsv(downloads: CsvDownload[]): PanelRawData {
-  const activeUsers = rows(downloads, 'engagement_active_users_daily');
+  const activeUsers = rows(downloads, 'engagement_active_users_daily', ['Date', 'Active users']);
   const newUsers = rows(downloads, 'engagement_growth_new_users_previous_30_days');
   const retained7d = rows(downloads, 'engagement_growth_retained_users_previous_7_days');
   const retained30d = rows(downloads, 'engagement_growth_retained_users_previous_30_days');
@@ -257,9 +277,25 @@ function buildRetention(cohortSize: number, windowSize: number, csvRows: Record<
   };
 }
 
-function rows(downloads: CsvDownload[], label: string) {
+function rows(downloads: CsvDownload[], label: string, requiredColumns?: string[]) {
   const download = downloads.find(item => item.label === label);
-  return download ? parseCsv(download.content) : [];
+  if (!download) {
+    logger.warn(`[csvMapper] expected CSV "${label}" not found in scrape downloads`);
+    return [];
+  }
+  const parsed = parseCsv(download.content);
+  if (parsed.length === 0) {
+    logger.warn(`[csvMapper] CSV "${label}" parsed to zero rows (empty body or header-only)`);
+    return parsed;
+  }
+  if (requiredColumns?.length) {
+    const present = new Set(Object.keys(parsed[0]));
+    const missing = requiredColumns.filter(col => !present.has(col));
+    if (missing.length) {
+      logger.warn(`[csvMapper] CSV "${label}" missing expected columns: ${missing.join(', ')} (have: ${Array.from(present).join(', ')})`);
+    }
+  }
+  return parsed;
 }
 
 function firstRow(downloads: CsvDownload[], label: string) {

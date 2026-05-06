@@ -79,7 +79,7 @@ export const AddonContentModel = {
         ts_arpu=excluded.ts_arpu, ts_arppu=excluded.ts_arppu,
         entitlement_sources=excluded.entitlement_sources,
         addon_items=excluded.addon_items,
-        kpis=COALESCE(excluded.kpis, panel_addon_content.kpis),
+        kpis=COALESCE(NULLIF(excluded.kpis, '[]'), panel_addon_content.kpis),
         run_id=excluded.run_id
     `).run(data);
   },

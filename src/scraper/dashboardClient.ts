@@ -82,7 +82,7 @@ export async function captureDashboardPanel(
   try {
     await navigateToFirstReachablePanelUrl(page, attemptedUrls);
     await page.waitForLoadState('networkidle').catch(() => undefined);
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(3000);
   } finally {
     page.off('response', onResponse);
   }

@@ -85,7 +85,7 @@ export const EngagementModel = {
         retention_weekly_30d=excluded.retention_weekly_30d,
         retention_monthly_7d=excluded.retention_monthly_7d,
         retention_monthly_30d=excluded.retention_monthly_30d,
-        kpis=COALESCE(excluded.kpis, panel_engagement.kpis),
+        kpis=COALESCE(NULLIF(excluded.kpis, '[]'), panel_engagement.kpis),
         run_id=excluded.run_id
     `).run(data);
   },

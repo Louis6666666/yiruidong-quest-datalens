@@ -1,6 +1,31 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { logger } from '@config/logger';
-import { ScrapingWorker } from './scrapingWorker';
+import { ScrapingWorker, getScrapingWorkerStatus } from './scrapingWorker';
 import { SchedulerConfigModel, type SchedulerConfig } from '@models/schedulerConfigModel';
+import { RateLimitError, withRateLimitRetry } from '@scraper/rateLimit';
+import { getCooldownState } from '@scraper/pacing';
+
+const BACKFILL_QUEUE_PATH = process.env.BACKFILL_QUEUE_PATH
+  ?? path.resolve(process.cwd(), 'data/backfill_queue.json');
+
+/**
+ * Backfill ticks fight the scheduler for the same products and the same Meta
+ * session. While a backfill campaign is in flight (queue non-empty) we
+ * suppress the scheduled weekly run — the backfill will catch the latest week
+ * naturally as it processes the queue, and there's no value in racing it.
+ */
+function isBackfillCampaignActive(): boolean {
+  try {
+    if (!fs.existsSync(BACKFILL_QUEUE_PATH)) return false;
+    const text = fs.readFileSync(BACKFILL_QUEUE_PATH, 'utf8');
+    const queue = JSON.parse(text) as unknown;
+    return Array.isArray(queue) && queue.length > 0;
+  } catch (err) {
+    logger.warn(`[scheduler] could not inspect backfill queue: ${(err as Error).message}`);
+    return false;
+  }
+}
 
 /** Timer handle for the next scheduled run */
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -20,12 +45,39 @@ export async function runWeeklyCollection(): Promise<{ status: string; detail?: 
     return { status: 'skipped', detail: 'A collection run is already in progress' };
   }
 
+  const workerStatus = getScrapingWorkerStatus();
+  if (workerStatus.running) {
+    return { status: 'skipped', detail: `ScrapingWorker already running since ${workerStatus.startedAt}` };
+  }
+
+  // Respect the global cooldown — if the worker recently hit Meta's rate limit,
+  // the platform expects us to be silent, not to fire another scheduled run.
+  const cd = getCooldownState();
+  if (cd.active) {
+    const detail = `Cooldown active: ${Math.round(cd.remainingMs / 60_000)}m remaining`;
+    logger.warn(`[scheduler] Skipping run — ${detail}`);
+    lastRun = { at: new Date().toISOString(), status: 'skipped', detail };
+    return lastRun;
+  }
+
+  if (isBackfillCampaignActive()) {
+    const detail = 'Backfill campaign active (data/backfill_queue.json non-empty)';
+    logger.info(`[scheduler] Skipping run — ${detail}`);
+    lastRun = { at: new Date().toISOString(), status: 'skipped', detail };
+    return lastRun;
+  }
+
   running = true;
   const startedAt = new Date().toISOString();
   logger.info('[scheduler] Incremental collection started (latest complete week)');
 
   try {
-    const results = await ScrapingWorker.run({});
+    // Wrap in retry: if Meta throttles mid-run, back off for 10–60min and try
+    // again rather than recording a fast failure and chaining to the next tick.
+    const results = await withRateLimitRetry(() => ScrapingWorker.run({}), {
+      onRetry: (attempt, delayMs) =>
+        logger.warn(`[scheduler] rate-limited, retry ${attempt} after ${Math.round(delayMs / 60_000)}m`),
+    });
 
     const summary = results.map(r => ({
       productId: r.productId,
@@ -44,8 +96,9 @@ export async function runWeeklyCollection(): Promise<{ status: string; detail?: 
     return lastRun;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    lastRun = { at: startedAt, status: 'error', detail: message };
-    logger.error(`[scheduler] Collection failed: ${message}`);
+    const status = err instanceof RateLimitError ? 'rate-limited' : 'error';
+    lastRun = { at: startedAt, status, detail: message };
+    logger.error(`[scheduler] Collection ${status}: ${message}`);
     return lastRun;
   } finally {
     running = false;
@@ -57,6 +110,7 @@ export function getSchedulerStatus() {
   const config = SchedulerConfigModel.get();
   return {
     running,
+    worker: getScrapingWorkerStatus(),
     lastRun,
     config,
     nextRun: config.enabled ? computeNextRun(config).toISOString() : null,
@@ -85,26 +139,47 @@ function computeNextRun(config: SchedulerConfig): Date {
   return next;
 }
 
+/** Minimum delay before re-arming the timer if scheduling itself failed. */
+const FAILSAFE_RESCHEDULE_MS = 60 * 60_000;
+
 /** Schedule the next run and set the timer */
 function scheduleNext(): void {
   // Clear any existing timer
   if (timer) { clearTimeout(timer); timer = null; }
 
-  const config = SchedulerConfigModel.get();
+  let config: SchedulerConfig;
+  try {
+    config = SchedulerConfigModel.get();
+  } catch (err) {
+    logger.error(`[scheduler] Failed to read config; retrying in 1h: ${err instanceof Error ? err.message : err}`);
+    timer = setTimeout(scheduleNext, FAILSAFE_RESCHEDULE_MS);
+    return;
+  }
+
   if (!config.enabled) {
     logger.info('[scheduler] Disabled — no automatic collection scheduled');
     return;
   }
 
   const nextRun = computeNextRun(config);
-  const ms = nextRun.getTime() - Date.now();
+  const ms = Math.max(1000, nextRun.getTime() - Date.now());
   const label = config.mode === 'daily' ? 'daily' : `weekly (${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][config.day_of_week]})`;
 
   logger.info(`[scheduler] Next ${label} collection at ${nextRun.toLocaleString()} (in ${Math.round(ms / 3600000)}h)`);
 
-  timer = setTimeout(async () => {
-    await runWeeklyCollection();
-    scheduleNext(); // Reschedule after completion
+  timer = setTimeout(() => {
+    // Always reschedule — even if the run or scheduler itself blows up — so the
+    // setTimeout chain can never silently die after a single bad tick.
+    runWeeklyCollection()
+      .catch(err => logger.error(`[scheduler] Unhandled run error: ${err instanceof Error ? err.message : err}`))
+      .finally(() => {
+        try {
+          scheduleNext();
+        } catch (err) {
+          logger.error(`[scheduler] scheduleNext failed; failsafe re-arm in 1h: ${err instanceof Error ? err.message : err}`);
+          timer = setTimeout(scheduleNext, FAILSAFE_RESCHEDULE_MS);
+        }
+      });
   }, ms);
 }
 

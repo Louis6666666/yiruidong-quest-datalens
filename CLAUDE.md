@@ -4,7 +4,10 @@
 
 QuestDataLens is a data collection and analytics dashboard for Meta Horizon Store (Quest) products. It scrapes analytics data from the Meta Developer Dashboard via Playwright browser automation, stores it in SQLite, and serves a single-page frontend for visualization.
 
-**Current product:** Lethal Animal (Meta App ID: `23963943953294730`, Organization: `110983131488797`)
+**Tracked products** (org `110983131488797`):
+- Lethal Animal — `23963943953294730` (free_iap)
+- Dungeon Free — `7766928490091147` (free_referral)
+- Pixel Dungeon — `6743334779111805` (paid)
 
 ## Tech Stack
 
@@ -12,7 +15,7 @@ QuestDataLens is a data collection and analytics dashboard for Meta Horizon Stor
 - **Database:** SQLite via `better-sqlite3` (file: `data/datalens.sqlite`)
 - **Scraper:** Playwright (headless Chromium) for browser automation
 - **Frontend:** Single HTML file (`frontend/index.html`) with Tailwind CSS + Chart.js (CDN)
-- **Dev server:** `ts-node-dev` with hot reload
+- **Dev server:** `ts-node-dev --respawn --exit-child` (hot reload on save — saves during a long-running scrape will kill the worker)
 - **Path aliases:** `@config/*`, `@models/*`, `@routes/*`, `@services/*`, `@scraper/*`, `@workers/*` (see `tsconfig.json`)
 
 ## Quick Start
@@ -45,7 +48,10 @@ quest-datalens/
 │   ├── 003–005_*.sql            # Schema fixes & retention datasets
 │   ├── 006_panel_kpis.sql       # Adds kpis JSON column to revenue/engagement/addon_content
 │   ├── 007_scheduler_config.sql # Scheduler auto-collection config (single-row)
-│   └── 008_raw_downloads.sql    # Raw CSV archive table
+│   ├── 008_raw_downloads.sql    # Raw CSV archive table
+│   ├── 009_paid_product.sql     # Adds paid product type
+│   ├── 010_addon_first_time_entitlements.sql # First-time entitlements column
+│   └── 011_engagement_growth_scalars.sql # Engagement growth scalar columns
 ├── src/
 │   ├── index.ts                 # Express app entry point
 │   ├── config/
@@ -154,9 +160,9 @@ ScrapingWorker.run()
 
 ### Current Data Coverage
 
-- **18 weeks:** 2025-12-21 through 2026-04-19 (Dec 15, 2025 → Apr 19, 2026)
+- **Range:** 2024-W47 (2024-11-18) through current — see `data/backfill_state.json` for the authoritative completed list
 - **5 panels:** overview, funnel, revenue, addon_content, engagement
-- **594 raw CSVs** archived in `raw_downloads`
+- **Raw CSVs** archived in `raw_downloads` — query `SELECT COUNT(*) FROM raw_downloads;` for current count
 - **KPIs** available for revenue, engagement, addon_content (scraped from DOM)
 
 ## API Endpoints
@@ -340,7 +346,7 @@ curl http://localhost:4001/api/scrape/scheduler
 
 ## Known Issues & Gotchas
 
-1. **ts-node-dev restarts kill long-running scrapes.** Do NOT edit source files while a backfill or scrape is in progress — the auto-restart will terminate the in-flight HTTP request.
+1. **Dev server uses `ts-node-dev --respawn` (hot reload).** Saving any file under `src/` kills the running worker mid-scrape and restarts the process. Long backfills (Hermes ticks) should run against the compiled `npm run build && npm start` output, or be paused before code edits.
 
 2. **Meta session cookies expire.** If scraping starts failing with auth errors, re-run `manual-login.ts` to refresh cookies.
 
@@ -353,6 +359,20 @@ curl http://localhost:4001/api/scrape/scheduler
 6. **DB file is `data/datalens.sqlite`**, not the empty `data/quest_datalens.db` (legacy from an earlier config change).
 
 7. **Port is 4001** (set in `.env`), not the default 3001 in `.env.example`.
+
+## Backfill handoff (Hermes)
+
+The historical-data backfill (filling weeks Meta rate-limited us out of) is
+delegated to an external scheduler. **Do not re-implement this.** See:
+
+- `HERMES_BACKFILL.md` — full ops manual for the agent running the cron
+- `src/scripts/backfill-tick.ts` — the per-tick worker (exit codes documented inside)
+- `data/backfill_queue.json` — FIFO of remaining weeks (each: `{productIds, startDate, endDate, label}`)
+- `data/backfill_state.json` — bookkeeping (completed, failures, skip counter)
+
+If the user asks "what's left to backfill?", read those two JSON files —
+do not re-derive from the SQLite DB or re-run discovery. If the user asks
+to add new weeks, append to the queue file (FIFO, oldest first).
 
 ## Commit History
 

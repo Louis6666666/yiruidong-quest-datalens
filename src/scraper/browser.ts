@@ -4,17 +4,15 @@ import path from 'path';
 import { env } from '@config/env';
 import { logger } from '@config/logger';
 
+// Browser is shared (cheap to reuse). Contexts are per-scrape and isolated —
+// closing one no longer affects an in-flight sibling scrape.
 let _browser: Browser | null = null;
-let _context: BrowserContext | null = null;
 
 export async function getBrowser(): Promise<Browser> {
-  // Check if existing browser is still connected before reusing
   if (_browser && _browser.isConnected()) return _browser;
   if (_browser) {
-    // Stale reference — clear it and relaunch
     logger.warn('Browser was disconnected, relaunching...');
- _browser = null;
-    _context = null;
+    _browser = null;
   }
   _browser = await chromium.launch({
     headless: env.SCRAPER_HEADLESS,
@@ -24,15 +22,13 @@ export async function getBrowser(): Promise<Browser> {
   return _browser;
 }
 
+/**
+ * Create a fresh, isolated browser context. Caller owns its lifecycle and must
+ * call `context.close()` (or use `withScrapeSession`) when finished.
+ */
 export async function getBrowserContext(cookies?: object[]): Promise<BrowserContext> {
   const browser = await getBrowser();
-
-  if (_context) {
-    await _context.close();
-    _context = null;
-  }
-
-  _context = await browser.newContext({
+  const context = await browser.newContext({
     acceptDownloads: true,
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
@@ -42,11 +38,11 @@ export async function getBrowserContext(cookies?: object[]): Promise<BrowserCont
   });
 
   if (cookies && cookies.length > 0) {
-    await _context.addCookies(cookies as any);
+    await context.addCookies(cookies as any);
     logger.debug(`Loaded ${cookies.length} cookies into context`);
   }
 
-  return _context;
+  return context;
 }
 
 export async function newPage(context?: BrowserContext): Promise<Page> {
@@ -56,15 +52,26 @@ export async function newPage(context?: BrowserContext): Promise<Page> {
   return page;
 }
 
-export async function closeBrowser(): Promise<void> {
-  if (_context) {
+/**
+ * Run `fn` with a fresh, isolated context that is closed even if `fn` throws.
+ */
+export async function withScrapeSession<T>(
+  cookies: object[] | undefined,
+  fn: (ctx: BrowserContext) => Promise<T>,
+): Promise<T> {
+  const context = await getBrowserContext(cookies);
+  try {
+    return await fn(context);
+  } finally {
     try {
-      await _context.close();
+      await context.close();
     } catch {
-      // context may already be closed
+      // already closed
     }
-    _context = null;
   }
+}
+
+export async function closeBrowser(): Promise<void> {
   if (_browser) {
     try {
       await _browser.close();

@@ -12,14 +12,47 @@
 
 import { logger } from '@config/logger';
 import { AuthService } from '@services/authService';
+import { AuthSessionModel } from '@models/authSessionModel';
 import { CookieManager } from '@scraper/cookieManager';
-import { getBrowserContext, newPage, closeBrowser } from '@scraper/browser';
+import { withScrapeSession } from '@scraper/browser';
 import { CollectionRunModel } from '@models/collectionRunModel';
+import { OverviewModel } from '@models/overviewModel';
+import { FunnelModel } from '@models/funnelModel';
+import { RevenueModel } from '@models/revenueModel';
+import { AddonContentModel } from '@models/addonContentModel';
+import { EngagementModel } from '@models/engagementModel';
+import { ProductModel } from '@models/productModel';
 import { getAllScrapers, getRegisteredPanels } from './registry';
 import { persistPanelData } from './persister';
+import { isPanelAllowed } from './productPanelMatrix';
+import { assertNotCoolingDown, humanPause, setCooldown } from '@scraper/pacing';
+import { RateLimitError } from '@scraper/rateLimit';
+import { updateProgress, recordSuccess, recordError, resetProgress } from './backfillProgress';
 import type { PanelScrapeResult, ProductScrapeResult } from './types';
 import type { PanelName, Product } from '../types/panels';
 import type { AnalyticsDateRangeInput, FunnelAttribution } from '@scraper/analyticsCsvClient';
+import type { ProductDateRange } from '../scripts/backfillPlanner';
+
+/**
+ * Resume support: a (productId, panel, snapshot_date) tuple is "done" if its
+ * panel_* table already has a row. The product-first backfill consults this
+ * before re-scraping each panel-week, so a tick that crashed mid-batch
+ * doesn't redo work the previous tick already persisted.
+ *
+ * Funnel rows are keyed by attribution; we treat any attribution row as
+ * sufficient — re-collecting just to fill in a second attribution is rare
+ * enough not to justify the cost.
+ */
+function panelHasData(panel: PanelName, productId: string, snapshotDate: string): boolean {
+  switch (panel) {
+    case 'overview': return Boolean(OverviewModel.findByDate(productId, snapshotDate));
+    case 'funnel': return Boolean(FunnelModel.findByDate(productId, snapshotDate));
+    case 'revenue': return Boolean(RevenueModel.findByDate(productId, snapshotDate));
+    case 'addon_content': return Boolean(AddonContentModel.findByDate(productId, snapshotDate));
+    case 'engagement': return Boolean(EngagementModel.findByDate(productId, snapshotDate));
+    default: return false;
+  }
+}
 
 export interface WorkerRunOptions {
   /** Specific panels to scrape (default: all registered) */
@@ -28,10 +61,25 @@ export interface WorkerRunOptions {
   productIds?: string[];
   /** Manual analytics date range. Defaults to previous complete natural week. */
   dateRange?: AnalyticsDateRangeInput;
+  /** Product-specific historical ranges. When present, worker runs product → panel → weeks. */
+  productDateRanges?: { productId: string; dateRanges: ProductDateRange[] }[];
   /** Funnel attribution scopes to collect. */
   funnelAttributions?: FunnelAttribution[];
   /** Skip auth check (used by backfill after pre-validating session). */
   skipAuthCheck?: boolean;
+  /**
+   * Re-scrape panel-weeks even when a row already exists. Default false:
+   * `runForProductDateRanges` skips (panel, snapshot_date) tuples that are
+   * already persisted so an interrupted backfill resumes cleanly. Set true
+   * when intentionally rebuilding the display layer from a fresh scrape.
+   */
+  forceRecollect?: boolean;
+}
+
+let activeRun: { startedAt: string; productIds?: string[]; dateRange?: AnalyticsDateRangeInput } | null = null;
+
+export function getScrapingWorkerStatus(): { running: boolean; startedAt?: string; productIds?: string[]; dateRange?: AnalyticsDateRangeInput } {
+  return activeRun ? { running: true, ...activeRun } : { running: false };
 }
 
 export const ScrapingWorker = {
@@ -39,6 +87,16 @@ export const ScrapingWorker = {
    * Run a scraping job for one or more products.
    */
   async run(options: WorkerRunOptions = {}): Promise<ProductScrapeResult[]> {
+    if (activeRun) {
+      throw new Error(`ScrapingWorker already running since ${activeRun.startedAt}`);
+    }
+    activeRun = {
+      startedAt: new Date().toISOString(),
+      productIds: options.productIds,
+      dateRange: options.dateRange,
+    };
+
+    try {
     const { panels, productIds } = options;
     const registeredPanels = getRegisteredPanels();
     const targetPanels = panels?.length ? panels.filter(p => registeredPanels.includes(p)) : registeredPanels;
@@ -47,6 +105,10 @@ export const ScrapingWorker = {
       logger.warn('ScrapingWorker: no panels to scrape (none registered or none matched filter)');
       return [];
     }
+
+    // Step 0: Refuse to scrape during a global cooldown — a previous run already
+    // tripped Meta's rate limit and we owe the platform a break.
+    assertNotCoolingDown();
 
     // Step 1: Verify auth (skip if caller already validated)
     if (!options.skipAuthCheck) {
@@ -64,11 +126,7 @@ export const ScrapingWorker = {
       return [];
     }
 
-    const context = await getBrowserContext(cookies as any);
-    const page = await newPage(context);
-
     // Step 3: Get products to scrape
-    const { ProductModel } = await import('@models/productModel');
     const products: Product[] = productIds?.length
       ? productIds.map(id => ProductModel.findById(id)).filter((product): product is Product => Boolean(product))
       : ProductModel.findAll();
@@ -80,20 +138,38 @@ export const ScrapingWorker = {
 
     logger.info(`ScrapingWorker starting: ${products.length} products × ${targetPanels.length} panels`);
 
-    // Step 4: Run scrapers per product
-    const results: ProductScrapeResult[] = [];
+    // Step 4: Run scrapers per product inside an isolated context that is
+    // guaranteed to be closed even if a scraper throws (e.g. RateLimitError).
     const scrapers = getAllScrapers().filter(s => targetPanels.includes(s.name));
 
-    for (const product of products) {
-      const runResult = await this.runForProduct(page, product, scrapers, options);
-      results.push(runResult);
+    return withScrapeSession(cookies as any, async (context) => {
+      const page = await context.newPage();
+      const results: ProductScrapeResult[] = [];
+      try {
+        for (let i = 0; i < products.length; i += 1) {
+          const product = products[i];
+          // A human switching products would close one product's analytics view,
+          // navigate, and let the next page settle. Skip the wait before the
+          // first product (the run itself is already a fresh user action).
+          if (i > 0) {
+            assertNotCoolingDown();
+            await humanPause('product', `→ ${product.name ?? product.id}`);
+          }
+          const rangesForProduct = options.productDateRanges?.find(p => p.productId === product.id)?.dateRanges;
+          const runResult = rangesForProduct?.length
+            ? await this.runForProductDateRanges(page, product, scrapers, rangesForProduct, options)
+            : await this.runForProduct(page, product, scrapers, options);
+          results.push(runResult);
+        }
+      } finally {
+        await page.close().catch(() => undefined);
+      }
+      logger.info(`ScrapingWorker complete: ${results.length} products processed`);
+      return results;
+    });
+    } finally {
+      activeRun = null;
     }
-
-    // Step 5: Cleanup
-    await page.close();
-
-    logger.info(`ScrapingWorker complete: ${results.length} products processed`);
-    return results;
   },
 
   /**
@@ -105,6 +181,10 @@ export const ScrapingWorker = {
     scrapers: import('./types').PanelScraper[],
     options: WorkerRunOptions = {},
   ): Promise<ProductScrapeResult> {
+    // Cooldown may have engaged after the previous product wrapped up — bail
+    // before opening a new collection run so we don't waste a panel-0 request.
+    assertNotCoolingDown();
+
     const productId = product.id;
     const runStart = Date.now();
     const run = CollectionRunModel.create({
@@ -114,14 +194,10 @@ export const ScrapingWorker = {
 
     logger.info(`[${productId}] Collection run ${run.id} started (${scrapers.length} panels)`);
 
-    // Filter out panels that don't apply to this product type.
-    // Panel matrix by product_type:
-    //   paid:          overview, funnel, revenue (full), engagement, addon_content
-    //   free_iap:      overview, funnel, revenue (no app_sales/refunds/copies), engagement, addon_content
-    //   free_referral: overview, funnel, engagement  (NO revenue, NO addon_content)
+    // Filter out panels that don't apply to this product type — see productPanelMatrix.ts.
     const applicableScrapers = scrapers.filter(s => {
-      if (product.product_type === 'free_referral' && (s.name === 'revenue' || s.name === 'addon_content')) {
-        logger.info(`[${productId}] Skipping ${s.name} panel (free_referral product)`);
+      if (!isPanelAllowed(product.product_type, s.name)) {
+        logger.info(`[${productId}] Skipping ${s.name} panel (not allowed for product_type=${product.product_type})`);
         return false;
       }
       return true;
@@ -129,7 +205,31 @@ export const ScrapingWorker = {
 
     const panelResults: PanelScrapeResult[] = [];
 
-    for (const scraper of applicableScrapers) {
+    for (let i = 0; i < applicableScrapers.length; i += 1) {
+      const scraper = applicableScrapers[i];
+
+      // Pace between panels — a human reads a chart, scrolls, then clicks the
+      // next nav link. Skip before the first panel; that wait already happened
+      // upstream (between products, or at the start of the run itself).
+      if (i > 0) {
+        try {
+          assertNotCoolingDown();
+        } catch (err) {
+          // Cooldown engaged mid-run: stop scraping this product cleanly,
+          // record the remaining panels as failed.
+          logger.warn(`[${productId}] Cooldown engaged; halting remaining panels`);
+          panelResults.push({
+            panel: scraper.name,
+            success: false,
+            error: err instanceof Error ? err.message : String(err),
+            duration_ms: 0,
+          });
+          break;
+        }
+        await humanPause('panel', `${productId} → ${scraper.name}`);
+      }
+
+      const panelStart = Date.now();
       try {
         logger.info(`[${productId}] Scraping panel: ${scraper.name}`);
         const results = scraper.name === 'funnel'
@@ -150,8 +250,15 @@ export const ScrapingWorker = {
           panel: scraper.name,
           success: false,
           error: msg,
-          duration_ms: Date.now() - runStart,
+          duration_ms: Date.now() - panelStart,
         });
+
+        // Hitting Meta's rate limit is a global signal — stop this product and
+        // engage the cooldown so the scheduler/triggers also back off.
+        if (err instanceof RateLimitError) {
+          setCooldown(undefined, `panel ${scraper.name} for ${productId}`);
+          break;
+        }
       }
     }
 
@@ -167,6 +274,211 @@ export const ScrapingWorker = {
     logger.info(
       `[${productId}] Run ${run.id} ${status}: ${successCount}/${panelResults.length} panels in ${totalDuration}ms`,
     );
+
+    return {
+      productId,
+      runId: run.id,
+      status,
+      panels: panelResults,
+      totalDuration_ms: totalDuration,
+    };
+  },
+
+  async runForProductDateRanges(
+    page: import('playwright').Page,
+    product: Product,
+    scrapers: import('./types').PanelScraper[],
+    dateRanges: ProductDateRange[],
+    options: WorkerRunOptions = {},
+  ): Promise<ProductScrapeResult> {
+    assertNotCoolingDown();
+
+    const productId = product.id;
+    const runStart = Date.now();
+    const run = CollectionRunModel.create({
+      product_id: productId,
+      panels: scrapers.map(s => s.name),
+    });
+
+    logger.info(`[${productId}] Product-first backfill run ${run.id} started (${scrapers.length} panels × ${dateRanges.length} weeks)`);
+    updateProgress({
+      stage: 'starting',
+      run_id: run.id,
+      product_id: productId,
+      product_name: product.name,
+      message: `${scrapers.length} panels × ${dateRanges.length} weeks`,
+    });
+
+    const applicableScrapers = scrapers.filter(s => {
+      if (!isPanelAllowed(product.product_type, s.name)) {
+        logger.info(`[${productId}] Skipping ${s.name} panel (not allowed for product_type=${product.product_type})`);
+        return false;
+      }
+      return true;
+    });
+
+    const orderedRanges = [...dateRanges].sort((a, b) => a.startDate.localeCompare(b.startDate));
+    // panelHasData uses endDate as snapshot_date — that only works if the
+    // range is a Mon–Sun natural week. Fail loud if a caller hands us a
+    // partial week instead of silently skipping the resume check.
+    for (const r of orderedRanges) {
+      const end = new Date(`${r.endDate}T00:00:00`);
+      if (end.getDay() !== 0) {
+        throw new Error(`runForProductDateRanges: endDate ${r.endDate} is not a Sunday (got dow=${end.getDay()})`);
+      }
+    }
+    const panelResults: PanelScrapeResult[] = [];
+
+    // Auth re-validation: a long product batch (5 panels × 6 weeks ≈ 30 scrape
+    // units) can outlast cookie freshness. The Hermes path enters via
+    // `/api/scrape/run` which only validates auth once at the top of `run()`,
+    // so a session that goes stale mid-batch will silently fail every
+    // remaining panel-week. Use a DB-only check here — `AuthService.getStatus`
+    // would spin up a separate Playwright context inside this still-running
+    // scrape's browser session, which is heavy and a context-collision risk.
+    // The DB row's `expires_at` + `logged_in` flag are kept fresh by every
+    // earlier scrape that exercised the cookies; if those cross into expiry
+    // territory mid-run, halt cleanly so the tick's DB-reconcile leaves the
+    // unfinished weeks at the queue head.
+    const AUTH_REVALIDATE_INTERVAL_MS = 30 * 60_000;
+    let lastAuthCheckAt = runStart;
+    let authFailureMsg: string | null = null;
+
+    for (let panelIdx = 0; panelIdx < applicableScrapers.length; panelIdx += 1) {
+      if (authFailureMsg) break;
+      const scraper = applicableScrapers[panelIdx];
+
+      updateProgress({
+        stage: 'scraping',
+        panel: scraper.name,
+        panel_progress: `${panelIdx + 1}/${applicableScrapers.length}`,
+      });
+
+      if (panelIdx > 0) {
+        try {
+          assertNotCoolingDown();
+        } catch (err) {
+          logger.warn(`[${productId}] Cooldown engaged before panel switch; halting remaining panels`);
+          panelResults.push({
+            panel: scraper.name,
+            success: false,
+            error: err instanceof Error ? err.message : String(err),
+            duration_ms: 0,
+          });
+          break;
+        }
+        await humanPause('panel', `${productId} → ${scraper.name}`);
+      }
+
+      for (let rangeIdx = 0; rangeIdx < orderedRanges.length; rangeIdx += 1) {
+        const dateRange = orderedRanges[rangeIdx];
+
+        updateProgress({
+          week: { startDate: dateRange.startDate, endDate: dateRange.endDate },
+          week_progress: `${rangeIdx + 1}/${orderedRanges.length}`,
+        });
+
+        // Resume: skip panel-weeks already in the DB so a tick that crashed
+        // mid-batch doesn't redo work. snapshot_date is the Sunday end date.
+        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate)) {
+          logger.info(`[${productId}] Skipping ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} — already persisted (resume)`);
+          panelResults.push({
+            panel: scraper.name,
+            success: true,
+            duration_ms: 0,
+          });
+          continue;
+        }
+
+        if (Date.now() - lastAuthCheckAt >= AUTH_REVALIDATE_INTERVAL_MS) {
+          lastAuthCheckAt = Date.now();
+          const session = AuthSessionModel.getLatest();
+          const expired = session?.expires_at
+            ? new Date(session.expires_at).getTime() <= Date.now()
+            : false;
+          if (!session || session.logged_in !== 1 || expired) {
+            authFailureMsg = expired
+              ? `auth re-validation: session expires_at=${session?.expires_at} has passed`
+              : `auth re-validation: session not logged_in (db row missing or logged_in=${session?.logged_in})`;
+            logger.error(`[${productId}] ${authFailureMsg} — halting product batch`);
+            panelResults.push({
+              panel: scraper.name,
+              success: false,
+              error: authFailureMsg,
+              duration_ms: 0,
+            });
+            break;
+          }
+          logger.info(`[${productId}] Auth re-validated mid-run via DB cache (loggedIn=true, expires_at=${session.expires_at ?? 'n/a'})`);
+        }
+
+        if (rangeIdx > 0) {
+          try {
+            assertNotCoolingDown();
+          } catch (err) {
+            logger.warn(`[${productId}] Cooldown engaged before week switch; halting ${scraper.name}`);
+            panelResults.push({
+              panel: scraper.name,
+              success: false,
+              error: err instanceof Error ? err.message : String(err),
+              duration_ms: 0,
+            });
+            break;
+          }
+          await humanPause('week', `${productId} → ${scraper.name} → ${dateRange.startDate}..${dateRange.endDate}`);
+        }
+
+        const weekStart = Date.now();
+        try {
+          logger.info(`[${productId}] Scraping panel/week: ${scraper.name} ${dateRange.startDate}..${dateRange.endDate}`);
+          const rangeOptions = { ...options, dateRange };
+          const results = scraper.name === 'funnel'
+            ? await this.scrapeFunnelAttributions(page, product, scraper, rangeOptions)
+            : [await scraper.scrape(page, product, { dateRange })];
+          const weekDuration = Date.now() - weekStart;
+          logger.info(`[${productId}] Completed panel/week: ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} in ${weekDuration}ms (${results.filter(r => r.success).length}/${results.length} successful results)`);
+          panelResults.push(...results);
+
+          for (const result of results) {
+            if (result.success && result.data) {
+              persistPanelData(result, run.id);
+            }
+          }
+          if (results.some(r => r.success)) {
+            recordSuccess(scraper.name, dateRange.endDate);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.error(`[${productId}] Panel ${scraper.name} failed for ${dateRange.startDate}..${dateRange.endDate}`, { msg });
+          panelResults.push({
+            panel: scraper.name,
+            success: false,
+            error: msg,
+            duration_ms: Date.now() - weekStart,
+          });
+          recordError(scraper.name, dateRange.endDate, msg);
+
+          if (err instanceof RateLimitError) {
+            setCooldown(undefined, `panel ${scraper.name} for ${productId}`);
+            break;
+          }
+        }
+      }
+    }
+
+    const successCount = panelResults.filter(r => r.success).length;
+    const totalDuration = Date.now() - runStart;
+    const status = successCount === 0 ? 'failed'
+      : successCount < panelResults.length ? 'partial'
+      : 'success';
+
+    CollectionRunModel.complete(run.id, status,
+      status === 'failed' ? 'All panels failed' : undefined);
+
+    logger.info(
+      `[${productId}] Product-first backfill run ${run.id} ${status}: ${successCount}/${panelResults.length} panel-week results in ${totalDuration}ms`,
+    );
+    resetProgress(authFailureMsg ? 'aborted' : status === 'failed' ? 'aborted' : 'completed');
 
     return {
       productId,

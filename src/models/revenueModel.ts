@@ -90,7 +90,7 @@ export const RevenueModel = {
         ts_app_sales_revenue=excluded.ts_app_sales_revenue,
         ts_copies_sold=excluded.ts_copies_sold,
         ts_refunds_by_reason=excluded.ts_refunds_by_reason,
-        kpis=COALESCE(excluded.kpis, panel_revenue.kpis),
+        kpis=COALESCE(NULLIF(excluded.kpis, '[]'), panel_revenue.kpis),
         run_id=excluded.run_id
     `).run(data);
   },

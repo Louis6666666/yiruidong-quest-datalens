@@ -15,7 +15,8 @@ import type { Product } from '../../types/panels';
 import type { PanelScrapeOptions, PanelScraper, PanelScrapeResult } from '../types';
 import type { CapturedJsonResponse } from '@scraper/dashboardClient';
 import { getSnapshotDate } from '@scraper/dashboardClient';
-import { getAnalyticsDateRange } from '@scraper/analyticsCsvClient';
+import { getAnalyticsDateRange, openAnalyticsPanel } from '@scraper/analyticsCsvClient';
+import { RateLimitError, detectRateLimit } from '@scraper/rateLimit';
 import { env } from '@config/env';
 import { logger } from '@config/logger';
 
@@ -48,7 +49,15 @@ interface OverviewDomData {
  * Meta's overview page shows KPI cards with label/value pairs.
  */
 async function scrapeOverviewFromDom(page: Page): Promise<OverviewDomData> {
-  await page.waitForTimeout(3000);
+  // Wait for at least one Lifetime KPI label to appear in the DOM before
+  // scraping. Falls back to a 3s sleep so a layout change doesn't break the
+  // scraper outright — the regexes below still tolerate missing fields.
+  await page.waitForFunction(
+    () => /Lifetime\s+(installs|active users|app sales revenue|copies sold|add-on)/i
+      .test(document.body?.innerText ?? ''),
+    undefined,
+    { timeout: 3000 },
+  ).catch(() => undefined);
   const result: OverviewDomData = {};
 
   try {
@@ -149,7 +158,8 @@ function parseMetricValue(value: string): number | undefined {
  */
 async function captureOverviewResponses(
   page: Page,
-  urls: string[],
+  product: Product,
+  dateRange?: PanelScrapeOptions['dateRange'],
 ): Promise<CapturedJsonResponse[]> {
   const captured: CapturedJsonResponse[] = [];
 
@@ -190,29 +200,10 @@ async function captureOverviewResponses(
   page.on('response', onResponse);
 
   try {
-    // Navigate to the first reachable URL
-    let navigated = false;
-    for (const url of urls) {
-      try {
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: env.SCRAPER_TIMEOUT_MS });
-        const currentUrl = page.url().toLowerCase();
-        const bodyText = await page.evaluate(() => document.body.innerText.substring(0, 500));
-        if (!currentUrl.includes('/login') && !bodyText.includes('Page not found')) {
-          navigated = true;
-          break;
-        }
-      } catch {
-        // Try next URL
-      }
-    }
+    await openAnalyticsPanel(page, product, 'overview', dateRange);
 
-    if (!navigated) {
-      throw new Error('Could not navigate to overview page');
-    }
-
-    // Wait for charts to load and all API calls to complete
-    await page.waitForLoadState('networkidle').catch(() => undefined);
-    await page.waitForTimeout(5000);
+    const limit = await detectRateLimit(page);
+    if (limit) throw limit;
   } finally {
     page.off('response', onResponse);
   }
@@ -370,20 +361,10 @@ export const OverviewScraper: PanelScraper = {
     const range = getAnalyticsDateRange(options.dateRange);
 
     try {
-      // Build URL with date range params so Meta's API returns data for the requested period
-      const dateParams = new URLSearchParams({
-        start: range.startDate,
-        end: range.endExclusiveDate,
-        preset: 'custom',
-      }).toString();
-      const pid = encodeURIComponent(product.id);
-      const urlCandidates = [
-        `https://developers.meta.com/horizon/manage/applications/${pid}/analytics/?${dateParams}`,
-        `https://developers.meta.com/horizon/manage/applications/${pid}/overview?${dateParams}`,
-      ];
-
-      // Step 1: Navigate with network interception to capture API responses
-      const captured = await captureOverviewResponses(page, urlCandidates);
+      // Step 1: Open/reuse overview page with network interception to capture API responses.
+      // In productDateRanges runs, openAnalyticsPanel prefers the page's own date picker
+      // for the 2nd+ week on the same product/panel, falling back to URL navigation.
+      const captured = await captureOverviewResponses(page, product, options.dateRange);
       logger.info(`[overview] Captured ${captured.length} API responses`);
 
       // Save diagnostic capture if enabled
@@ -446,6 +427,7 @@ export const OverviewScraper: PanelScraper = {
         duration_ms: Date.now() - start,
       };
     } catch (err) {
+      if (err instanceof RateLimitError) throw err;
       return {
         panel: 'overview',
         success: false,

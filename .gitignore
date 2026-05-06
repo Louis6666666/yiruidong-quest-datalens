@@ -5,3 +5,5 @@ dist/
 data/
 uploads/
 .DS_Store
+logs/
+__pycache__/

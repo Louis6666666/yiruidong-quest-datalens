@@ -68,7 +68,14 @@ def read_json(path: Path, default):
         return default
 
 
+DISABLE_TG = os.environ.get('BACKFILL_DISABLE_TELEGRAM', '').strip() in ('1', 'true', 'yes')
+
+
 def send_tg(text: str) -> None:
+    if DISABLE_TG:
+        # Operator opted out — log only, do not contact Telegram API.
+        print(f'[{now()}] tg-disabled: {text}', flush=True)
+        return
     if not TOKEN:
         print(f'[{now()}] telegram token missing; message not sent: {text}', flush=True)
         return

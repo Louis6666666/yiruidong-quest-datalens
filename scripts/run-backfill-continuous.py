@@ -25,6 +25,22 @@ CHAT_ID = '7687633849'
 ENV_PATH = Path('/Users/xutailang/.hermes/.env')
 CMD = ['npx', 'ts-node', '-r', 'tsconfig-paths/register', 'src/scripts/backfill-tick.ts']
 
+# ── Long-task safety knobs (postmortem 2026-04-29: > 180-min ticks had 0%
+# success rate; consecutive ticks with no break accumulate Meta session
+# pressure even when individual ticks pass). Defaults are calibrated to the
+# empirically-safe < 60-min-per-tick band combined with explicit decompression
+# between ticks. Override via env if a future run needs different pacing.
+#
+#   MAX_TICKS_PER_RUN     — soft cap; wrapper exits cleanly after this many
+#                           successful ticks so Meta session fully decompresses
+#                           before the next wrapper invocation. Default 6 ticks
+#                           × default 6 weeks/tick = 36 weeks per run, ~4-5h.
+#   INTER_TICK_SLEEP_SEC  — wait after each successful tick before the next.
+#                           Tick-internal pacing is panel/product/week-scoped;
+#                           this is the inter-tick "human walked away" pause.
+MAX_TICKS_PER_RUN = int(os.environ.get('BACKFILL_MAX_TICKS_PER_RUN', '6'))
+INTER_TICK_SLEEP_SEC = int(os.environ.get('BACKFILL_INTER_TICK_SLEEP_SEC', '600'))
+
 
 def load_env_token() -> str | None:
     token = os.environ.get('TELEGRAM_BOT_TOKEN')
@@ -111,8 +127,9 @@ def main() -> int:
     print(f'[{now()}] continuous backfill start; remaining={q_len}, completed={done}, head={head}', flush=True)
 
     with run_log.open('a', buffering=1) as log:
-        log.write(f'[{now()}] continuous backfill start; remaining={q_len}, completed={done}, head={head}\n')
+        log.write(f'[{now()}] continuous backfill start; remaining={q_len}, completed={done}, head={head} max_ticks={MAX_TICKS_PER_RUN} inter_tick_sleep={INTER_TICK_SLEEP_SEC}s\n')
         tick_no = 0
+        successful_ticks = 0
         while True:
             q_len_before, done_before, head_before, state_before, _ = progress_summary()
             if q_len_before == 0:
@@ -148,15 +165,37 @@ def main() -> int:
                 tail = proc.stderr.strip().splitlines()[-1][:500]
 
             if proc.returncode == 0:
+                successful_ticks += 1
                 label = (last_completed or {}).get('label', head_before)
                 msg = (
-                    f'QuestDataLens backfill week complete: {label}\n'
-                    f'Duration: {duration_min} min\n'
+                    f'QuestDataLens backfill tick complete: {label}\n'
+                    f'Duration: {duration_min} min ({successful_ticks}/{MAX_TICKS_PER_RUN} this run)\n'
                     f'Completed: {done_after}\n'
                     f'Remaining: {q_len_after}\n'
                     f'Next head: {head_after}'
                 )
                 send_tg(msg)
+
+                # Soft cap: end this wrapper invocation cleanly so the Meta
+                # session can fully decompress before the next run. The queue
+                # is durable; restarting the wrapper picks up where we left.
+                if q_len_after > 0 and successful_ticks >= MAX_TICKS_PER_RUN:
+                    vrc, vsum = verify_db_coverage()
+                    pause_msg = (
+                        f'QuestDataLens backfill SESSION END (max {MAX_TICKS_PER_RUN} ticks reached).\n'
+                        f'Completed this run: {successful_ticks} ticks. Queue remaining: {q_len_after}. Next head: {head_after}.\n'
+                        f'DB coverage: {vsum}\n'
+                        f'Restart wrapper to continue.'
+                    )
+                    send_tg(pause_msg)
+                    log.write(f'[{now()}] {pause_msg}\n')
+                    return 0
+
+                # Inter-tick decompression. Skip if queue is now empty (next
+                # iteration will hit the empty-queue branch and exit).
+                if q_len_after > 0 and INTER_TICK_SLEEP_SEC > 0:
+                    log.write(f'[{now()}] inter-tick sleep {INTER_TICK_SLEEP_SEC}s before tick {tick_no + 1}\n')
+                    time.sleep(INTER_TICK_SLEEP_SEC)
                 continue
 
             if proc.returncode == 4:

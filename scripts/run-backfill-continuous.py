@@ -179,7 +179,11 @@ def main() -> int:
                 # Soft cap: end this wrapper invocation cleanly so the Meta
                 # session can fully decompress before the next run. The queue
                 # is durable; restarting the wrapper picks up where we left.
-                if q_len_after > 0 and successful_ticks >= MAX_TICKS_PER_RUN:
+                # MAX_TICKS_PER_RUN=0 disables the cap entirely — wrapper runs
+                # continuously until queue drains. Use this when total wall
+                # time (e.g. 14-20h) is acceptable in one shot; the inter-tick
+                # sleep already provides per-tick decompression.
+                if q_len_after > 0 and MAX_TICKS_PER_RUN > 0 and successful_ticks >= MAX_TICKS_PER_RUN:
                     vrc, vsum = verify_db_coverage()
                     pause_msg = (
                         f'QuestDataLens backfill SESSION END (max {MAX_TICKS_PER_RUN} ticks reached).\n'

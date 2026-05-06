@@ -1,12 +1,27 @@
 # QuestDataLens Worklog
 
-Last updated: 2026-04-20
+Last updated: 2026-05-06
 
 ## Current Goal
 
-Build the Meta Quest analytics scraper and backend data model around the first-priority Lethal Animal validation flow.
+Backend scrape + storage + frontend display loop is feature-complete for the
+4 tracked products. Next thread is the ML / statistical decision system —
+see `docs/ml-model-discussion-2026-05-06.md`.
 
-The current validation target is product `23963943953294730` (Lethal Animal) for the complete natural week `2026-04-06` to `2026-04-12`.
+## Coverage (verified 2026-05-06)
+
+| Product | Type | Weeks | Range |
+|---------|------|------:|-------|
+| Pixel Dungeon | paid | 78 | 2024-11-10 → 2026-05-03 |
+| Dungeon Free | free_referral | 78 | 2024-11-10 → 2026-05-03 |
+| Lethal Animal | free_iap | 20 | 2025-12-21 → 2026-05-03 |
+| Animal Battlegrounds | free_iap | 20 | 2025-12-21 → 2026-05-03 |
+
+The 20-week products are at full available history (those titles launched
+2025-12-21). Funnel double-attribution (`event surface` + `last-touch
+surface`) is populated for every eligible week; pre-2025-11-11 last-touch
+weeks are skipped at the orchestration level (Meta has no real data before
+that cutoff).
 
 ## Recovery Notes
 
@@ -88,20 +103,23 @@ Example scrape body:
 
 ## Known Gaps
 
-- Overview mapping is still heuristic. It needs validation against captured dashboard JSON and/or direct DOM text extraction.
-- CSV button indexing is fragile and should be validated against the live Meta dashboard for each panel.
-- Funnel `event surface` has not yet been validated end to end.
-- Engagement retention currently maps weekly seven-day retention as the primary stored retention payload; monthly/thirty-day CSVs are downloaded but not fully represented in the typed schema.
-- Frontend reverse presentation page is not implemented in this backend repo.
+- CSV button indexing is fragile by design — Meta's dashboard layout could
+  shift at any time. Mitigation is the raw_downloads archive: if mapping
+  breaks, panel tables can be rebuilt from the archive.
+- Meta's banner warned legacy (non-real-time) funnel data stops updating
+  after 2026-05-02. Verified 2026-05-06 that 2026-05-03 scrape returned
+  fresh week-over-week values; loose monitor going forward.
 
-## Verification
+## Verification (2026-05-06)
 
-- `npm run build` passed on 2026-04-20 after the current backend changes.
+- `npm run build` passes (tsc clean).
+- `npm test` runs 13 node:test specs (chartUtils + periodHeader + backfillPlanner + panelAggregator), all green.
+- Engagement retention: all 4 columns (weekly_7d, weekly_30d, monthly_7d,
+  monthly_30d) populated 100% across all weeks (was previously a known gap).
+- Scheduler: last 16 daily runs (4 products × 4 days) all `success`.
 
 ## Next Steps
 
-1. Apply migrations locally and confirm `panel_funnel` has `UNIQUE(product_id, snapshot_date, period_days, attribution)`.
-2. Start backend and confirm auth status.
-3. Run Lethal Animal scrape for `2026-04-06` to `2026-04-12`.
-4. Inspect saved CSV captures and persisted panel API output.
-5. Fix panel-specific CSV mapping based on real headers and values.
+The data plumbing is done. The next major thread is ML / statistical
+decision design — answer the 6 open questions in
+`docs/ml-model-discussion-2026-05-06.md` before any implementation starts.

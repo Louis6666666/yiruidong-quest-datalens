@@ -72,6 +72,37 @@ def progress_summary() -> tuple[int, int, str | None, dict, dict | None]:
     return len(q), len(completed), (q[0].get('label') if q else None), s, (completed[-1] if completed else None)
 
 
+def verify_db_coverage() -> tuple[int, str]:
+    """Run verifyBackfillCoverage and return (exit_code, one-line summary).
+
+    exit_code: 0=no gaps, 1=gaps present, 2=script error.
+    summary: per-product 'name: weeks=N gaps=N' joined with semicolons.
+    The wrapper must surface DB-layer truth before declaring 'complete' — see
+    docs/backfill-postmortem-2026-04-29.md §4.1.
+    """
+    cmd = ['npx', 'ts-node', '-r', 'tsconfig-paths/register',
+           'src/scripts/verifyBackfillCoverage.ts', '--json']
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=120)
+    except Exception as e:
+        return 2, f'verifier subprocess error: {e}'
+
+    try:
+        # Strip leading log lines (logger.info from getDb) before the JSON body.
+        body = proc.stdout
+        brace = body.find('{')
+        payload = json.loads(body[brace:]) if brace >= 0 else {}
+        rows = payload.get('summary') or []
+        parts = [f'{r.get("name", r.get("productId", "?"))}: weeks={r.get("weeks", 0)} gaps={r.get("gaps", 0)}' for r in rows]
+        summary_line = '; '.join(parts) if parts else '(no products)'
+    except Exception as e:
+        summary_line = f'(parse error: {e}; raw tail: {(proc.stdout or "")[-200:]})'
+
+    return proc.returncode, summary_line
+
+
 def main() -> int:
     LOG_DIR.mkdir(exist_ok=True)
     run_log = LOG_DIR / f'continuous-backfill-{datetime.now().strftime("%Y%m%d-%H%M%S")}.log'
@@ -85,9 +116,17 @@ def main() -> int:
         while True:
             q_len_before, done_before, head_before, state_before, _ = progress_summary()
             if q_len_before == 0:
-                msg = f'QuestDataLens backfill complete. Completed={done_before}, queue=0, last_tick_at={state_before.get("last_tick_at")}'
+                vrc, vsum = verify_db_coverage()
+                status = 'COMPLETE' if vrc == 0 else ('GAPS PRESENT' if vrc == 1 else 'VERIFIER ERROR')
+                msg = (f'QuestDataLens backfill {status}. '
+                       f'Queue=0, completed={done_before}, last_tick_at={state_before.get("last_tick_at")}\n'
+                       f'DB coverage: {vsum}')
                 send_tg(msg)
                 log.write(f'[{now()}] {msg}\n')
+                # Always exit 0 from the completion path: work is genuinely done
+                # (queue drained / tick reported empty). DB gaps are informational
+                # for the operator, not a retry signal — re-running won't help if
+                # the gap is e.g. legitimate panel_zero (product had no data yet).
                 return 0
 
             tick_no += 1
@@ -121,8 +160,17 @@ def main() -> int:
                 continue
 
             if proc.returncode == 4:
-                msg = f'QuestDataLens backfill complete. Completed={done_after}, queue={q_len_after}, last_tick_at={state_after.get("last_tick_at")}'
+                vrc, vsum = verify_db_coverage()
+                status = 'COMPLETE' if vrc == 0 else ('GAPS PRESENT' if vrc == 1 else 'VERIFIER ERROR')
+                msg = (f'QuestDataLens backfill {status}. '
+                       f'Completed={done_after}, queue={q_len_after}, last_tick_at={state_after.get("last_tick_at")}\n'
+                       f'DB coverage: {vsum}')
                 send_tg(msg)
+                log.write(f'[{now()}] {msg}\n')
+                # Always exit 0 from the completion path: work is genuinely done
+                # (queue drained / tick reported empty). DB gaps are informational
+                # for the operator, not a retry signal — re-running won't help if
+                # the gap is e.g. legitimate panel_zero (product had no data yet).
                 return 0
 
             if proc.returncode == 2:

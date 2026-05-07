@@ -112,6 +112,19 @@ function getProductType(productId: string): ProductType | null {
  * all-zero rows from landing, so row-existence is sufficient — we don't need
  * to re-check totals here.
  */
+const PARTIAL_ACCEPTABLE = (() => {
+  const v = process.env.BACKFILL_PARTIAL_ACCEPTABLE?.toLowerCase().trim();
+  return v === '1' || v === 'true' || v === 'yes';
+})();
+
+/**
+ * In strict mode (default): require every panel in the type matrix to have a
+ * row for that product+week.
+ * In partial-acceptable mode (BACKFILL_PARTIAL_ACCEPTABLE=1): require at least
+ * one panel to have a row. Use this when a product has known-permanent gaps
+ * on Meta's side (e.g. Horror Simulator never has funnel data) — strict mode
+ * would loop forever on those weeks.
+ */
 function isProductWeekFullyLanded(
   productId: string,
   productType: ProductType,
@@ -120,14 +133,16 @@ function isProductWeekFullyLanded(
   const panels = PANEL_MATRIX[productType] ?? [];
   if (!panels.length) return false;
   const db = getDb();
+  let landedCount = 0;
   for (const panel of panels) {
     const table = `panel_${panel}`;
     const row = db
       .prepare(`SELECT 1 FROM ${table} WHERE product_id = ? AND snapshot_date = ? LIMIT 1`)
       .get(productId, snapshotDate);
-    if (!row) return false;
+    if (row) landedCount += 1;
+    else if (!PARTIAL_ACCEPTABLE) return false;
   }
-  return true;
+  return PARTIAL_ACCEPTABLE ? landedCount > 0 : true;
 }
 
 /**

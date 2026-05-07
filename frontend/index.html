@@ -1844,10 +1844,10 @@ function updateProductHeader() {
   document.getElementById('product-name').textContent = currentProduct.name;
   const pt = currentProduct.product_type;
   const typeTag = pt === 'paid'
-    ? '<span class="tag tag-orange">Paid</span>'
+    ? '<span class="tag tag-orange">paid</span>'
     : pt === 'free_referral'
-    ? '<span class="tag tag-purple">Free</span>'
-    : '<span class="tag tag-green">Free + IAP</span>';
+    ? '<span class="tag tag-purple">free</span>'
+    : '<span class="tag tag-green">iap</span>';
   document.getElementById('product-tags').innerHTML =
     `<span class="tag tag-blue">Meta Quest</span>${typeTag}` +
     (currentProduct.build_version ? `<span class="text-xs text-gray-500 ml-1">v${currentProduct.build_version}</span>` : '');

@@ -192,36 +192,106 @@
     return mapDaily(s.ts_copies_sold, 'value');
   }
 
+  /** Short product-type label, matched to the single-product page convention. */
+  function productTypeShort(pt) {
+    if (pt === 'paid') return 'paid';
+    if (pt === 'free_referral') return 'free';
+    if (pt === 'free_iap') return 'iap';
+    return pt || '?';
+  }
+
+  /** Add or subtract whole days from an ISO date string, returning ISO date string. */
+  function addDaysIso(dateStr, days) {
+    const d = new Date(dateStr + 'T12:00:00');
+    d.setDate(d.getDate() + days);
+    const y = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const da = String(d.getDate()).padStart(2, '0');
+    return `${y}-${mo}-${da}`;
+  }
+
+  /** Filter snapshots whose snapshot_date falls within [startSunday, endSunday] inclusive. */
+  function filterSnapshotsByRange(snapshots, startSunday, endSunday) {
+    if (!startSunday && !endSunday) return snapshots;
+    return snapshots.filter(s => {
+      const sd = String(s.snapshot_date);
+      if (startSunday && sd < startSunday) return false;
+      if (endSunday && sd > endSunday) return false;
+      return true;
+    });
+  }
+
+  /**
+   * Build the union of weekly snapshot_dates across multiple products' snapshot
+   * arrays. Returns ascending-sorted unique 'YYYY-MM-DD' strings (Sundays).
+   */
+  function unionWeeks(snapshotsByProduct) {
+    const set = new Set();
+    for (const arr of Object.values(snapshotsByProduct)) {
+      for (const s of arr || []) if (s && s.snapshot_date) set.add(String(s.snapshot_date));
+    }
+    return [...set].sort();
+  }
+
   // ── State ───────────────────────────────────────────────────────────────────
+
+  // Always fetch enough history that any preset (4W..All) can be served from
+  // cache without re-fetching. 104 weeks ≈ 2 years; the longest currently
+  // tracked product has 78 weeks, so this is comfortably above ceiling.
+  const FETCH_LIMIT_WEEKS = 104;
 
   const state = {
     products: [],
     initialized: false,
+    /** Union of all available snapshot Sundays across selected products (Section A). */
+    availableWeeksA: [],
+    availableWeeksB: [],
     sectionA: {
       selectedProductIds: new Set(),
       metricKey: 'conversions',
       granularity: 'week',  // 'day' | 'week' | 'month' (month grayed in v1)
       timeAlign: 'calendar',  // 'calendar' | 'launch'
-      rangeWeeksLimit: 26,  // how many recent weeks to load
+      rangeStart: null,  // ISO Sunday string
+      rangeEnd: null,    // ISO Sunday string
     },
     sectionB: {
-      pairId: 'all',  // 'all' renders both pairs stacked
+      pairId: 'all',
       freeMetricKey: 'reach',
       paidMetricKey: 'total_revenue',
       granularity: 'week',
-      chartMode: 'stacked',  // 'stacked' | 'scatter'
+      chartMode: 'stacked',
       lagWeeks: 0,
-      rangeWeeksLimit: 26,
+      rangeStart: null,
+      rangeEnd: null,
     },
   };
+
+  /** Pick a default range from a sorted weeks list — last 26 weeks if available. */
+  function defaultRangeFromWeeks(weeks, fallbackCount = 26) {
+    if (!weeks.length) return { start: null, end: null };
+    const end = weeks[weeks.length - 1];
+    const start = weeks[Math.max(0, weeks.length - fallbackCount)];
+    return { start, end };
+  }
+
+  /** Apply a "last N weeks" preset against the available weeks list. */
+  function applyWeeksPreset(weeks, preset) {
+    if (!weeks.length) return { start: null, end: null };
+    if (preset === 'all') return { start: weeks[0], end: weeks[weeks.length - 1] };
+    const n = Number(preset);
+    if (!Number.isFinite(n) || n <= 0) return { start: weeks[0], end: weeks[weeks.length - 1] };
+    const end = weeks[weeks.length - 1];
+    const start = weeks[Math.max(0, weeks.length - n)];
+    return { start, end };
+  }
 
   // Cached fetched data: Map<"productId|panel", snapshots[]>
   const dataCache = new Map();
 
-  async function fetchPanelHistory(productId, panel, limit) {
-    const key = `${productId}|${panel}|${limit}`;
+  async function fetchPanelHistory(productId, panel) {
+    const key = `${productId}|${panel}`;
     if (dataCache.has(key)) return dataCache.get(key);
-    const url = `${API}/panels/${encodeURIComponent(productId)}/history?panel=${encodeURIComponent(panel)}&limit=${limit}`;
+    const url = `${API}/panels/${encodeURIComponent(productId)}/history?panel=${encodeURIComponent(panel)}&limit=${FETCH_LIMIT_WEEKS}`;
     const res = await fetch(url).then(r => r.json());
     const data = (res && res.data) || [];
     // Backend returns newest-first; reverse so oldest-first for time-series plotting.
@@ -235,11 +305,11 @@
    * fetch both panels and merge by snapshot_date so the metric extractor can reach
    * both kpis arrays (one per source panel) and both ts_* fields.
    */
-  async function fetchComposite(productId, metric, limit) {
+  async function fetchComposite(productId, metric) {
     if (metric.panel === 'revenue+addon') {
       const [rev, addon] = await Promise.all([
-        fetchPanelHistory(productId, 'revenue', limit),
-        fetchPanelHistory(productId, 'addon_content', limit),
+        fetchPanelHistory(productId, 'revenue'),
+        fetchPanelHistory(productId, 'addon_content'),
       ]);
       const byDate = new Map(rev.map(r => [r.snapshot_date, { ...r, kpis_addon: null, ts_arppu: null }]));
       for (const a of addon) {
@@ -251,7 +321,7 @@
       }
       return [...byDate.values()].filter(s => s.kpis_addon != null || metric.key !== 'paying_users_iap');
     }
-    return fetchPanelHistory(productId, metric.panel, limit);
+    return fetchPanelHistory(productId, metric.panel);
   }
 
   /** Resolve a product's earliest tracked date (proxy for "launch date"). */
@@ -325,7 +395,7 @@
           class="compare-a-product accent-blue-500">
         <span style="color: ${PRODUCT_COLORS[p.id] || '#9ca3af'}">●</span>
         <span>${escapeHtml(p.name)}</span>
-        <span class="text-gray-500">(${p.product_type})</span>
+        <span class="text-gray-500">(${productTypeShort(p.product_type)})</span>
       </label>`;
     }).join('');
 
@@ -341,7 +411,7 @@
         <span class="text-xs text-gray-500">产品 (${state.sectionA.selectedProductIds.size}):</span>
         <div class="flex flex-wrap gap-1">${productsHtml}</div>
       </div>
-      <div class="flex flex-wrap items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3 mb-2">
         <label class="text-xs text-gray-500">指标:</label>
         <select id="compare-a-metric" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
           ${metricsHtml}
@@ -355,11 +425,8 @@
           <option value="calendar" ${state.sectionA.timeAlign === 'calendar' ? 'selected' : ''}>日历对齐</option>
           <option value="launch" ${state.sectionA.timeAlign === 'launch' ? 'selected' : ''}>上线对齐</option>
         </select>
-        <label class="text-xs text-gray-500">范围:</label>
-        <select id="compare-a-range" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
-          ${[12, 26, 52, 78].map(n => `<option value="${n}" ${n === state.sectionA.rangeWeeksLimit ? 'selected' : ''}>最近 ${n} 周</option>`).join('')}
-        </select>
       </div>
+      ${renderRangeRow('compare-a', state.availableWeeksA, state.sectionA.rangeStart, state.sectionA.rangeEnd)}
     `;
 
     host.querySelectorAll('.compare-a-product').forEach(el => {
@@ -367,7 +434,6 @@
         const pid = el.getAttribute('data-pid');
         if (el.checked) state.sectionA.selectedProductIds.add(pid);
         else state.sectionA.selectedProductIds.delete(pid);
-        renderControlsA();
         renderChartA();
       });
     });
@@ -380,10 +446,6 @@
       state.sectionA.timeAlign = e.target.value;
       renderChartA();
     });
-    host.querySelector('#compare-a-range').addEventListener('change', e => {
-      state.sectionA.rangeWeeksLimit = Number(e.target.value);
-      renderChartA();
-    });
     host.querySelectorAll('.compare-a-gran').forEach(el => {
       el.addEventListener('click', () => {
         const g = el.getAttribute('data-gran');
@@ -392,6 +454,77 @@
         renderControlsA();
         renderChartA();
       });
+    });
+    bindRangeRow('compare-a', state.availableWeeksA, (start, end) => {
+      state.sectionA.rangeStart = start;
+      state.sectionA.rangeEnd = end;
+      renderControlsA();
+      renderChartA();
+    });
+  }
+
+  /**
+   * Render the date-range control row (preset buttons + From/To dropdowns), styled
+   * to match the single-product page so the page feels consistent.
+   * `prefix` is the id prefix (compare-a / compare-b) so the two sections coexist.
+   */
+  function renderRangeRow(prefix, weeks, currentStart, currentEnd) {
+    if (!weeks.length) {
+      return `<div class="text-xs text-gray-500">范围: 加载中…</div>`;
+    }
+    const presets = [
+      { v: 4, label: '4W' }, { v: 12, label: '12W' }, { v: 26, label: '26W' },
+      { v: 52, label: '52W' }, { v: 'all', label: 'All' },
+    ];
+    const presetHtml = presets.map(p => {
+      const r = applyWeeksPreset(weeks, p.v);
+      const active = currentStart === r.start && currentEnd === r.end;
+      const cls = active
+        ? 'bg-blue-600 text-white'
+        : 'bg-gray-800 text-gray-400 hover:bg-gray-700';
+      return `<button data-preset="${p.v}" class="${prefix}-preset px-2 py-0.5 rounded text-xs font-medium ${cls} transition-all">${p.label}</button>`;
+    }).join('');
+    const optHtml = weeks.map(s => {
+      const monday = addDaysIso(s, -6);
+      const fmt = d => {
+        const dt = new Date(d + 'T00:00:00');
+        return dt.toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
+      };
+      return `<option value="${s}">${fmt(monday)} – ${fmt(s)}</option>`;
+    }).join('');
+    return `<div class="flex flex-wrap items-center gap-2 text-xs">
+      <span class="text-gray-500">快速选择:</span>
+      <div class="flex gap-1">${presetHtml}</div>
+      <span class="text-gray-500 ml-2">From</span>
+      <select id="${prefix}-from" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+        ${optHtml.replace(`value="${currentStart}"`, `value="${currentStart}" selected`)}
+      </select>
+      <span class="text-gray-500">To</span>
+      <select id="${prefix}-to" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+        ${optHtml.replace(`value="${currentEnd}"`, `value="${currentEnd}" selected`)}
+      </select>
+    </div>`;
+  }
+
+  function bindRangeRow(prefix, weeks, onChange) {
+    document.querySelectorAll(`.${prefix}-preset`).forEach(el => {
+      el.addEventListener('click', () => {
+        const v = el.getAttribute('data-preset');
+        const r = applyWeeksPreset(weeks, v === 'all' ? 'all' : Number(v));
+        onChange(r.start, r.end);
+      });
+    });
+    const fromEl = document.getElementById(`${prefix}-from`);
+    const toEl = document.getElementById(`${prefix}-to`);
+    if (fromEl) fromEl.addEventListener('change', () => {
+      let start = fromEl.value, end = toEl.value;
+      if (start > end) end = start;  // keep start <= end
+      onChange(start, end);
+    });
+    if (toEl) toEl.addEventListener('change', () => {
+      let start = fromEl.value, end = toEl.value;
+      if (end < start) start = end;
+      onChange(start, end);
     });
   }
 
@@ -427,17 +560,45 @@
     host.innerHTML = `<div class="text-xs text-gray-500 py-12 text-center">loading…</div>`;
     tableHost.innerHTML = '';
 
-    const limit = state.sectionA.rangeWeeksLimit;
-    const productsData = await Promise.all(ids.map(async pid => {
-      const snapshots = await fetchComposite(pid, m, limit);
-      const series = buildSeries(snapshots, m, state.sectionA.granularity);
-      const launch = inferLaunchDate(snapshots);
+    // Always fetch full available history (capped by FETCH_LIMIT_WEEKS via cache).
+    // Then filter by the user-picked date range so all selected products are
+    // plotted on the SAME calendar window — gap if a product has no data there.
+    const fullByPid = {};
+    await Promise.all(ids.map(async pid => {
+      fullByPid[pid] = await fetchComposite(pid, m);
+    }));
+
+    // Recompute the union of available weeks now that the metric (and possibly
+    // the products) may have changed; refresh range defaults if missing.
+    state.availableWeeksA = unionWeeks(fullByPid);
+    if (!state.sectionA.rangeStart || !state.sectionA.rangeEnd
+        || !state.availableWeeksA.includes(state.sectionA.rangeStart)
+        || !state.availableWeeksA.includes(state.sectionA.rangeEnd)) {
+      const def = defaultRangeFromWeeks(state.availableWeeksA);
+      state.sectionA.rangeStart = def.start;
+      state.sectionA.rangeEnd = def.end;
+    }
+
+    const productsData = ids.map(pid => {
+      const snapshots = fullByPid[pid];
+      // Filter by user-picked range (calendar mode only — launch align uses
+      // raw series and replots by week-since-launch index).
+      const filtered = state.sectionA.timeAlign === 'calendar'
+        ? filterSnapshotsByRange(snapshots, state.sectionA.rangeStart, state.sectionA.rangeEnd)
+        : snapshots;
+      const series = buildSeries(filtered, m, state.sectionA.granularity);
+      const launch = inferLaunchDate(snapshots);  // launch from full history, not filtered
       const aligned = state.sectionA.timeAlign === 'launch'
         ? realignToLaunch(series, launch, state.sectionA.granularity)
         : series;
       const product = state.products.find(p => p.id === pid);
-      return { pid, name: product ? product.name : pid, series: aligned.slice(-200) };
-    }));
+      return { pid, name: product ? product.name : pid, series: aligned };
+    });
+
+    // Re-render controls now that availableWeeks may have grown — keeps the
+    // From/To dropdowns in sync. We do this via a short-circuit re-render rather
+    // than redoing the data fetch.
+    renderControlsA();
 
     drawChartA(host, productsData, m);
     drawTableA(tableHost, productsData, m);
@@ -530,7 +691,7 @@
         .map(x => `<option value="${x.key}" ${x.key === m ? 'selected' : ''}>${x.label}</option>`).join('');
 
     host.innerHTML = `
-      <div class="flex flex-wrap items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3 mb-2">
         <label class="text-xs text-gray-500">免费侧指标:</label>
         <select id="compare-b-free" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
           ${metricOpt(state.sectionB.freeMetricKey, ['free_referral', 'free_iap', 'paid'])}
@@ -543,10 +704,6 @@
         <div class="flex rounded overflow-hidden text-xs">
           ${renderGranularityPill('compare-b-gran', state.sectionB.granularity)}
         </div>
-        <label class="text-xs text-gray-500">范围:</label>
-        <select id="compare-b-range" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
-          ${[12, 26, 52, 78].map(n => `<option value="${n}" ${n === state.sectionB.rangeWeeksLimit ? 'selected' : ''}>最近 ${n} 周</option>`).join('')}
-        </select>
         <label class="text-xs text-gray-500">付费侧滞后:</label>
         <select id="compare-b-lag" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
           ${[0, 1, 2, 3, 4].map(n => `<option value="${n}" ${n === state.sectionB.lagWeeks ? 'selected' : ''}>${n} 周</option>`).join('')}
@@ -557,6 +714,7 @@
           <button data-mode="scatter" class="compare-b-mode px-2 py-1 ${state.sectionB.chartMode === 'scatter' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}">散点图</button>
         </div>
       </div>
+      ${renderRangeRow('compare-b', state.availableWeeksB, state.sectionB.rangeStart, state.sectionB.rangeEnd)}
       <div class="text-xs text-gray-500 mt-2">⚠️ 同向变化反映相关，不直接证明因果链方向；共同混杂因子（节假日、Meta 活动）可能造成共动。</div>
     `;
 
@@ -566,10 +724,6 @@
     });
     host.querySelector('#compare-b-paid').addEventListener('change', e => {
       state.sectionB.paidMetricKey = e.target.value;
-      renderPairsB();
-    });
-    host.querySelector('#compare-b-range').addEventListener('change', e => {
-      state.sectionB.rangeWeeksLimit = Number(e.target.value);
       renderPairsB();
     });
     host.querySelector('#compare-b-lag').addEventListener('change', e => {
@@ -592,12 +746,38 @@
         renderPairsB();
       });
     });
+    bindRangeRow('compare-b', state.availableWeeksB, (start, end) => {
+      state.sectionB.rangeStart = start;
+      state.sectionB.rangeEnd = end;
+      renderControlsB();
+      renderPairsB();
+    });
   }
 
   async function renderPairsB() {
     const host = document.getElementById('compare-b-pairs');
     if (!host) return;
     host.innerHTML = '<div class="text-xs text-gray-500 py-6 text-center">loading…</div>';
+
+    // Pre-warm cache for all pair products so the union of available weeks is
+    // accurate when we render the From/To dropdowns.
+    const freeMetric = METRIC_BY_KEY[state.sectionB.freeMetricKey];
+    const paidMetric = METRIC_BY_KEY[state.sectionB.paidMetricKey];
+    const allByPid = {};
+    for (const pair of PRODUCT_PAIRS) {
+      allByPid[pair.freeId] = await fetchComposite(pair.freeId, freeMetric);
+      allByPid[pair.paidId] = await fetchComposite(pair.paidId, paidMetric);
+    }
+    state.availableWeeksB = unionWeeks(allByPid);
+    if (!state.sectionB.rangeStart || !state.sectionB.rangeEnd
+        || !state.availableWeeksB.includes(state.sectionB.rangeStart)
+        || !state.availableWeeksB.includes(state.sectionB.rangeEnd)) {
+      const def = defaultRangeFromWeeks(state.availableWeeksB);
+      state.sectionB.rangeStart = def.start;
+      state.sectionB.rangeEnd = def.end;
+    }
+    renderControlsB();  // refresh controls now that availableWeeksB is populated
+
     const blocks = await Promise.all(PRODUCT_PAIRS.map(p => buildPairBlock(p)));
     host.innerHTML = blocks.join('');
     blocks.forEach((_, i) => {
@@ -633,11 +813,14 @@
       return;
     }
 
-    const limit = state.sectionB.rangeWeeksLimit;
-    const [freeSnap, paidSnap] = await Promise.all([
-      fetchComposite(pair.freeId, freeMetric, limit),
-      fetchComposite(pair.paidId, paidMetric, limit),
+    const [freeSnapAll, paidSnapAll] = await Promise.all([
+      fetchComposite(pair.freeId, freeMetric),
+      fetchComposite(pair.paidId, paidMetric),
     ]);
+    // Filter to user-selected calendar range so both sides plot the same window.
+    const freeSnap = filterSnapshotsByRange(freeSnapAll, state.sectionB.rangeStart, state.sectionB.rangeEnd);
+    const paidSnap = filterSnapshotsByRange(paidSnapAll, state.sectionB.rangeStart, state.sectionB.rangeEnd);
+
     let freeSeries = buildSeries(freeSnap, freeMetric, state.sectionB.granularity);
     let paidSeries = buildSeries(paidSnap, paidMetric, state.sectionB.granularity);
 
@@ -760,6 +943,8 @@
     _internals: {
       mapDaily, kpiNumeric, computePayingUsersDaily, computePayingUsersWeek,
       buildSeries, realignToLaunch, shiftSeriesBackward,
+      productTypeShort, addDaysIso, filterSnapshotsByRange, unionWeeks,
+      defaultRangeFromWeeks, applyWeeksPreset,
       METRICS, METRIC_BY_KEY, PRODUCT_PAIRS, PRODUCT_COLORS,
     },
   };

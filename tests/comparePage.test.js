@@ -204,3 +204,75 @@ test('PRODUCT_PAIRS hard-codes only the two known referral pairs (PD-DF, HS-HF)'
   const ids = PRODUCT_PAIRS.map(p => p.id).sort();
   assert.deepEqual(ids, ['hs-hf', 'pd-df']);
 });
+
+test('productTypeShort maps backend product_type strings to free/paid/iap labels', () => {
+  const { productTypeShort } = loadComparePage();
+  assert.equal(productTypeShort('paid'), 'paid');
+  assert.equal(productTypeShort('free_referral'), 'free');
+  assert.equal(productTypeShort('free_iap'), 'iap');
+  assert.equal(productTypeShort('unknown'), 'unknown');
+});
+
+test('addDaysIso adds and subtracts whole days from an ISO date string', () => {
+  const { addDaysIso } = loadComparePage();
+  assert.equal(addDaysIso('2026-05-03', 0), '2026-05-03');
+  assert.equal(addDaysIso('2026-05-03', -6), '2026-04-27');
+  assert.equal(addDaysIso('2026-04-27', 7), '2026-05-04');
+  // month boundary
+  assert.equal(addDaysIso('2026-02-28', 1), '2026-03-01');
+  // year boundary
+  assert.equal(addDaysIso('2025-12-30', 5), '2026-01-04');
+});
+
+test('filterSnapshotsByRange keeps only snapshots within [start, end] inclusive', () => {
+  const { filterSnapshotsByRange } = loadComparePage();
+  const snaps = [
+    { snapshot_date: '2026-01-04' },
+    { snapshot_date: '2026-02-15' },
+    { snapshot_date: '2026-03-22' },
+    { snapshot_date: '2026-05-03' },
+  ];
+  const out = filterSnapshotsByRange(snaps, '2026-02-15', '2026-03-22');
+  assert.deepEqual(out.map(s => s.snapshot_date), ['2026-02-15', '2026-03-22']);
+});
+
+test('filterSnapshotsByRange passes through when start/end are null (no filter)', () => {
+  const { filterSnapshotsByRange } = loadComparePage();
+  const snaps = [{ snapshot_date: '2026-01-04' }, { snapshot_date: '2026-05-03' }];
+  assert.equal(filterSnapshotsByRange(snaps, null, null).length, 2);
+});
+
+test('unionWeeks dedups + sorts snapshot_dates across multiple products', () => {
+  const { unionWeeks } = loadComparePage();
+  const out = unionWeeks({
+    PD: [{ snapshot_date: '2026-04-26' }, { snapshot_date: '2026-05-03' }],
+    HS: [{ snapshot_date: '2026-02-15' }, { snapshot_date: '2026-04-26' }],  // overlap on 04-26
+  });
+  assert.deepEqual(out, ['2026-02-15', '2026-04-26', '2026-05-03']);
+});
+
+test('applyWeeksPreset returns the last N weeks, or full range for "all"', () => {
+  const { applyWeeksPreset } = loadComparePage();
+  const weeks = ['2026-01-04', '2026-01-11', '2026-01-18', '2026-01-25', '2026-02-01'];
+  // last 2 weeks
+  assert.deepEqual(applyWeeksPreset(weeks, 2), { start: '2026-01-25', end: '2026-02-01' });
+  // last 3 weeks
+  assert.deepEqual(applyWeeksPreset(weeks, 3), { start: '2026-01-18', end: '2026-02-01' });
+  // full range
+  assert.deepEqual(applyWeeksPreset(weeks, 'all'), { start: '2026-01-04', end: '2026-02-01' });
+  // n exceeds available — clamps to full range
+  assert.deepEqual(applyWeeksPreset(weeks, 10), { start: '2026-01-04', end: '2026-02-01' });
+});
+
+test('defaultRangeFromWeeks defaults to last 26 weeks (or full when shorter)', () => {
+  const { defaultRangeFromWeeks } = loadComparePage();
+  const long = Array.from({ length: 78 }, (_, i) => `2024-01-${String(i + 1).padStart(2, '0')}`);
+  const r = defaultRangeFromWeeks(long);
+  assert.equal(r.end, long[long.length - 1]);
+  assert.equal(r.start, long[long.length - 26]);
+  // shorter than 26 — uses full range
+  const short = ['2026-04-26', '2026-05-03'];
+  assert.deepEqual(defaultRangeFromWeeks(short), { start: '2026-04-26', end: '2026-05-03' });
+  // empty
+  assert.deepEqual(defaultRangeFromWeeks([]), { start: null, end: null });
+});

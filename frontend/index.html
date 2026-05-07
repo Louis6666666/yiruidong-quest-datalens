@@ -97,6 +97,17 @@
   </div>
 </div>
 
+<!-- Top-level Mode Switch (Single Product / Comparison Analysis) -->
+<div class="px-6 pt-4 pb-0 flex items-center gap-2 border-b border-gray-800">
+  <button onclick="showMode('single')" id="mode-tab-single"
+    class="mode-tab tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">📊 单品数据</button>
+  <button onclick="showMode('compare')" id="mode-tab-compare"
+    class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">🔬 对比分析</button>
+</div>
+
+<!-- ── Mode: Single Product ── -->
+<div id="mode-single">
+
 <!-- Product Header -->
 <div class="px-6 py-5 border-b border-gray-800">
   <div class="flex items-center justify-between">
@@ -517,6 +528,33 @@
 
 </div>
 
+</div><!-- /#mode-single -->
+
+<!-- ── Mode: Comparison Analysis ── -->
+<div id="mode-compare" class="hidden px-6 py-4 space-y-6">
+  <!-- Section A: cross-product, same-dimension -->
+  <section id="compare-section-a" class="space-y-3">
+    <div class="flex items-baseline justify-between">
+      <h2 class="text-lg font-semibold text-white">A · 跨产品同维度对比</h2>
+      <div class="text-xs text-gray-500">同一指标，多产品横向对比</div>
+    </div>
+    <div id="compare-a-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+    <div id="compare-a-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
+         style="min-height: 360px;"></div>
+    <div id="compare-a-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
+  </section>
+
+  <!-- Section B: paired-product, cross-dimension -->
+  <section id="compare-section-b" class="space-y-3">
+    <div class="flex items-baseline justify-between">
+      <h2 class="text-lg font-semibold text-white">B · 配对产品跨维度对比</h2>
+      <div class="text-xs text-gray-500">免费引流 ⇄ 付费产品的因果耦合（PD-DF, HS-HF 并列）</div>
+    </div>
+    <div id="compare-b-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+    <div id="compare-b-pairs" class="space-y-4"></div>
+  </section>
+</div><!-- /#mode-compare -->
+
 <!-- Footer -->
 <div class="px-6 py-3 border-t border-gray-800 text-xs text-gray-600 flex justify-between">
   <span>Quest DataLens v0.1 · Data Source: Meta Horizon Store Analytics</span>
@@ -525,6 +563,7 @@
 
 <script src="./periodUtils.js"></script>
 <script src="./chartUtils.js"></script>
+<script src="./comparePage.js"></script>
 <script>
 let PRODUCT_ID = '23963943953294730';
 let currentProduct = null; // full product object from API
@@ -824,6 +863,24 @@ function renderKpiCards(containerId, cards) {
       <div class="text-2xl font-bold ${color}">${card.value ?? '—'}</div>
     </div>`;
   }).join('');
+}
+
+// ── Top-level mode switch (single-product / compare) ─────────────────────────
+let currentMode = 'single';
+function showMode(name) {
+  if (name !== 'single' && name !== 'compare') return;
+  currentMode = name;
+  document.getElementById('mode-single').classList.toggle('hidden', name !== 'single');
+  document.getElementById('mode-compare').classList.toggle('hidden', name !== 'compare');
+  document.querySelectorAll('.mode-tab').forEach(el => {
+    el.className = el.className.replace('tab-active', 'tab-inactive');
+  });
+  const tab = document.getElementById('mode-tab-' + name);
+  tab.className = tab.className.replace('tab-inactive', 'tab-active');
+  // Lazy-init compare page on first visit; let it manage its own data fetches.
+  if (name === 'compare' && typeof ComparePage !== 'undefined') {
+    ComparePage.activate({ products: window.allProducts || [] });
+  }
 }
 
 // ── Tab switching ─────────────────────────
@@ -1623,12 +1680,27 @@ function renderAddon() {
   const a = allData.addon;
   if (!a) return;
 
-  // KPI source-of-truth: scraped DOM only. No CSV-derived fallbacks.
+  // KPI source-of-truth: scraped KPI strip first, scalar/cross-panel fallbacks
+  // for fields that the addon panel doesn't expose directly. Add-on Revenue
+  // never appears as `addon_kpi_revenue` — Meta puts the same number in the
+  // revenue panel as `revenue_addon_revenue_usd`, and we also store the weekly
+  // sum on `panel_addon_content.total_revenue`. Bundles is intermittent: the
+  // KPI strip drops it on weeks Meta has no bundle activity, so we fall back
+  // to the `total_bundles` scalar (which is 0 when truly empty).
   const kpis = a.kpis;
+  const revenueKpis = allData.revenue ? allData.revenue.kpis : null;
+  const addonRevenueDisplay =
+    kpiDisplayValue(getKpi(revenueKpis, 'revenue_addon_revenue_usd'))
+    || (a.total_revenue != null ? fmtUSD(a.total_revenue) : null)
+    || '—';
+  const bundlesDisplay =
+    kpiDisplayValue(getKpi(kpis, 'addon_kpi_bundles'))
+    || (a.total_bundles != null ? fmt(a.total_bundles) : null)
+    || '—';
   renderKpiCards('addon-kpi-row', [
-    { label: 'Add-on Revenue',         value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_revenue')) || '—',   color: 'text-green-400' },
+    { label: 'Add-on Revenue',         value: addonRevenueDisplay,   color: 'text-green-400' },
     { label: 'Entitlements',           value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_entitlements')) || '—',  color: 'text-blue-400' },
-    { label: 'Bundles',                value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_bundles')) || '—',       color: 'text-blue-400' },
+    { label: 'Bundles',                value: bundlesDisplay,        color: 'text-blue-400' },
     { label: 'First-time Entitlements', value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_first_time_vs_recurring')) || '—', color: 'text-purple-400' },
     { label: 'ARPU',                   value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arpu')) || '—', color: 'text-orange-400' },
     { label: 'ARPPU',                  value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arppu')) || '—', color: 'text-orange-400' },
@@ -1752,6 +1824,8 @@ function renderPanel(name) {
 async function loadProducts() {
   const res = await fetch(`${API}/products`).then(r => r.json());
   const products = res.data || [];
+  // Expose to compare page module (lives in comparePage.js, lazy-init).
+  window.allProducts = products;
   const select = document.getElementById('product-select');
   select.innerHTML = products.map(p =>
     `<option value="${p.id}" ${p.id === PRODUCT_ID ? 'selected' : ''}>${p.name}</option>`

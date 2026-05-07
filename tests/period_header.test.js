@@ -17,8 +17,17 @@ test('selected week count is based on available week range, not sparse panel wee
 });
 
 test('frontend loads period utility before inline dashboard script', () => {
+  // periodUtils + chartUtils must load before the inline <script>, but
+  // additional external scripts (e.g. comparePage.js) may sit between
+  // chartUtils and the inline block.
   assert.match(html, /<script src="\.\/periodUtils\.js"><\/script>/);
-  assert.match(html, /<script src="\.\/chartUtils\.js"><\/script>\s*<script>/);
+  assert.match(html, /<script src="\.\/chartUtils\.js"><\/script>/);
+  const periodIdx = html.indexOf('<script src="./periodUtils.js">');
+  const chartIdx = html.indexOf('<script src="./chartUtils.js">');
+  const inlineIdx = html.search(/<script>\s*\nlet PRODUCT_ID/);
+  assert.ok(periodIdx > 0 && chartIdx > 0 && inlineIdx > 0, 'all three script positions must be located');
+  assert.ok(periodIdx < inlineIdx, 'periodUtils must be loaded before the inline dashboard script');
+  assert.ok(chartIdx < inlineIdx, 'chartUtils must be loaded before the inline dashboard script');
 });
 
 test('updatePeriodHeader uses selected range helpers instead of allData panel _weekCount', () => {

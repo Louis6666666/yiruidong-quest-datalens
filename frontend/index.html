@@ -1829,10 +1829,18 @@ async function loadProducts() {
   const products = res.data || [];
   // Expose to compare page module (lives in comparePage.js, lazy-init).
   window.allProducts = products;
+  // Build option DOM nodes with textContent so a hostile product name can't
+  // inject HTML into the page. (Same defense-in-depth concern as the
+  // updateProductHeader fix.)
   const select = document.getElementById('product-select');
-  select.innerHTML = products.map(p =>
-    `<option value="${p.id}" ${p.id === PRODUCT_ID ? 'selected' : ''}>${p.name}</option>`
-  ).join('');
+  select.innerHTML = '';
+  for (const p of products) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    if (p.id === PRODUCT_ID) opt.selected = true;
+    select.appendChild(opt);
+  }
   if (products.length <= 1) select.style.display = 'none';
   currentProduct = products.find(p => p.id === PRODUCT_ID) || products[0] || null;
   if (currentProduct) {
@@ -1846,14 +1854,28 @@ function updateProductHeader() {
   if (!currentProduct) return;
   document.getElementById('product-name').textContent = currentProduct.name;
   const pt = currentProduct.product_type;
-  const typeTag = pt === 'paid'
-    ? '<span class="tag tag-orange">paid</span>'
-    : pt === 'free_referral'
-    ? '<span class="tag tag-purple">free</span>'
-    : '<span class="tag tag-green">iap</span>';
-  document.getElementById('product-tags').innerHTML =
-    `<span class="tag tag-blue">Meta Quest</span>${typeTag}` +
-    (currentProduct.build_version ? `<span class="text-xs text-gray-500 ml-1">v${currentProduct.build_version}</span>` : '');
+  // Build tags as DOM nodes — never innerHTML untrusted product fields.
+  // build_version comes from POST /api/products which is now admin-gated,
+  // but defense-in-depth: if a hostile admin (or future relaxed access) ever
+  // injected `<img onerror=...>` into name / build_version, textContent
+  // here neutralizes it.
+  const tagsHost = document.getElementById('product-tags');
+  tagsHost.innerHTML = '';
+  const meta = document.createElement('span');
+  meta.className = 'tag tag-blue';
+  meta.textContent = 'Meta Quest';
+  tagsHost.appendChild(meta);
+  const typeTag = document.createElement('span');
+  if (pt === 'paid') { typeTag.className = 'tag tag-orange'; typeTag.textContent = 'paid'; }
+  else if (pt === 'free_referral') { typeTag.className = 'tag tag-purple'; typeTag.textContent = 'free'; }
+  else { typeTag.className = 'tag tag-green'; typeTag.textContent = 'iap'; }
+  tagsHost.appendChild(typeTag);
+  if (currentProduct.build_version) {
+    const ver = document.createElement('span');
+    ver.className = 'text-xs text-gray-500 ml-1';
+    ver.textContent = 'v' + currentProduct.build_version;
+    tagsHost.appendChild(ver);
+  }
 
   const isPaid = pt === 'paid';
   const hasRevenue = pt === 'paid' || pt === 'free_iap';

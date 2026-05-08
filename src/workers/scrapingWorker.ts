@@ -42,19 +42,32 @@ const LAST_TOUCH_DATA_AVAILABLE_FROM = '2025-11-11';
 import type { ProductDateRange } from '../scripts/backfillPlanner';
 
 /**
+/**
  * Resume support: a (productId, panel, snapshot_date) tuple is "done" if its
  * panel_* table already has a row. The product-first backfill consults this
  * before re-scraping each panel-week, so a tick that crashed mid-batch
  * doesn't redo work the previous tick already persisted.
  *
- * Funnel rows are keyed by attribution; we treat any attribution row as
- * sufficient — re-collecting just to fill in a second attribution is rare
- * enough not to justify the cost.
+ * Funnel: rows are keyed by attribution. The 2026-05-08 review pointed out
+ * that treating "any attribution sufficient" silently skips weeks that have
+ * only one attribution but were requested with two — those weeks would
+ * never get the missing attribution. Now we check EACH requested attribution
+ * individually and only return true when all of them are present.
  */
-function panelHasData(panel: PanelName, productId: string, snapshotDate: string): boolean {
+function panelHasData(
+  panel: PanelName,
+  productId: string,
+  snapshotDate: string,
+  requiredAttributions?: FunnelAttribution[],
+): boolean {
   switch (panel) {
     case 'overview': return Boolean(OverviewModel.findByDate(productId, snapshotDate));
-    case 'funnel': return Boolean(FunnelModel.findByDate(productId, snapshotDate));
+    case 'funnel': {
+      const attrs = requiredAttributions && requiredAttributions.length
+        ? requiredAttributions
+        : ['last-touch surface' as FunnelAttribution, 'event surface' as FunnelAttribution];
+      return attrs.every(attr => Boolean(FunnelModel.findByDate(productId, snapshotDate, attr)));
+    }
     case 'revenue': return Boolean(RevenueModel.findByDate(productId, snapshotDate));
     case 'addon_content': return Boolean(AddonContentModel.findByDate(productId, snapshotDate));
     case 'engagement': return Boolean(EngagementModel.findByDate(productId, snapshotDate));
@@ -243,14 +256,21 @@ export const ScrapingWorker = {
         const results = scraper.name === 'funnel'
           ? await this.scrapeFunnelAttributions(page, product, scraper, options)
           : [await scraper.scrape(page, product, { dateRange: options.dateRange })];
-        panelResults.push(...results);
 
-        // Persist immediately after each panel
+        // Persist before pushing into panelResults so we can downgrade
+        // result.success when persistPanelData refuses (empty CSVs / DB write
+        // failure / unknown panel). Without this the API response says
+        // "panelsOk:N/N success" even when nothing landed in DB.
         for (const result of results) {
-          if (result.success && result.data) {
-            persistPanelData(result, run.id);
+          if (!result.success || !result.data) continue;
+          const persisted = persistPanelData(result, run.id);
+          if (!persisted.success) {
+            logger.warn(`[${productId}] Persist refused for ${scraper.name}`, { err: persisted.error });
+            result.success = false;
+            result.error = persisted.error || 'persist refused';
           }
         }
+        panelResults.push(...results);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error(`[${productId}] Panel ${scraper.name} failed`, { msg });
@@ -388,7 +408,16 @@ export const ScrapingWorker = {
 
         // Resume: skip panel-weeks already in the DB so a tick that crashed
         // mid-batch doesn't redo work. snapshot_date is the Sunday end date.
-        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate)) {
+        // For funnel we pass the requested attributions so a week that has
+        // only event-surface (and is being asked for both) gets re-scraped
+        // for the missing last-touch — the previous "any attribution
+        // sufficient" check would skip it forever.
+        const resumeAttributions = scraper.name === 'funnel'
+          ? (options.funnelAttributions?.length
+              ? options.funnelAttributions
+              : (['last-touch surface', 'event surface'] as FunnelAttribution[]))
+          : undefined;
+        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate, resumeAttributions)) {
           logger.info(`[${productId}] Skipping ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} — already persisted (resume)`);
           panelResults.push({
             panel: scraper.name,
@@ -443,15 +472,26 @@ export const ScrapingWorker = {
           const results = scraper.name === 'funnel'
             ? await this.scrapeFunnelAttributions(page, product, scraper, rangeOptions)
             : [await scraper.scrape(page, product, { dateRange })];
+
+          // Persist before logging "successful" — same propagation logic as
+          // the simple-mode path above. Without this, recordSuccess fires for
+          // a week where every panel persistence refused (empty-CSV guard).
+          for (const result of results) {
+            if (!result.success || !result.data) continue;
+            const persisted = persistPanelData(result, run.id);
+            if (!persisted.success) {
+              logger.warn(`[${productId}] Persist refused for ${scraper.name} ${dateRange.endDate}`, { err: persisted.error });
+              result.success = false;
+              result.error = persisted.error || 'persist refused';
+            }
+          }
           const weekDuration = Date.now() - weekStart;
           logger.info(`[${productId}] Completed panel/week: ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} in ${weekDuration}ms (${results.filter(r => r.success).length}/${results.length} successful results)`);
           panelResults.push(...results);
 
-          for (const result of results) {
-            if (result.success && result.data) {
-              persistPanelData(result, run.id);
-            }
-          }
+          // recordSuccess only fires on at-least-one-actual-persist — was
+          // previously tied to scrape success, which mis-represented runs
+          // where scrape returned but persister refused (0 CSV weeks).
           if (results.some(r => r.success)) {
             recordSuccess(scraper.name, dateRange.endDate);
           }

@@ -117,12 +117,17 @@ router.get('/:productId/all', (req: Request, res: Response) => {
 
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
+  // Default funnel attribution to event-surface (matches the single-product
+  // page default). Without this, FunnelModel returns BOTH attributions and
+  // aggregateSnapshots picks one nondeterministically — see 2026-05-08
+  // review #4.
+  const funnelAttribution = (req.query.funnelAttribution as string | undefined) || 'event surface';
 
   try {
     if (startDate && endDate) {
       const range = { startDate, endDate };
       const overview = aggregateSnapshots(OverviewModel.findByDateRange(productId, startDate, endDate), range);
-      const funnel = aggregateSnapshots(FunnelModel.findByDateRange(productId, startDate, endDate), range);
+      const funnel = aggregateSnapshots(FunnelModel.findByDateRange(productId, startDate, endDate, funnelAttribution), range);
       const revenue = aggregateSnapshots(RevenueModel.findByDateRange(productId, startDate, endDate), range);
       const addonContent = aggregateSnapshots(AddonContentModel.findByDateRange(productId, startDate, endDate), range);
       const engagement = aggregateSnapshots(EngagementModel.findByDateRange(productId, startDate, endDate), range);
@@ -135,18 +140,24 @@ router.get('/:productId/all', (req: Request, res: Response) => {
           revenue: revenue ? [revenue] : [],
           addonContent: addonContent ? [addonContent] : [],
           engagement: engagement ? [engagement] : [],
+          _funnelAttribution: funnelAttribution,
         },
       });
     } else {
       const overview = OverviewModel.find(productId, 1);
-      const funnel = FunnelModel.find(productId, 1);
+      // Single most-recent snapshot for non-range path: filter by attribution
+      // first, then take latest. find(productId, 1) alone could return the
+      // wrong attribution.
+      const funnel = FunnelModel.find(productId, 4)
+        .filter((r: any) => r.attribution === funnelAttribution)
+        .slice(0, 1);
       const revenue = RevenueModel.find(productId, 1);
       const addonContent = AddonContentModel.find(productId, 1);
       const engagement = EngagementModel.find(productId, 1);
 
       res.json({
         ok: true,
-        data: { overview, funnel, revenue, addonContent, engagement },
+        data: { overview, funnel, revenue, addonContent, engagement, _funnelAttribution: funnelAttribution },
       });
     }
   } catch (err) {

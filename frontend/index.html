@@ -540,9 +540,12 @@
       <div class="text-xs text-gray-500">同一指标，多产品横向对比</div>
     </div>
     <div id="compare-a-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
-    <div id="compare-a-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
-         style="min-height: 360px;"></div>
-    <div id="compare-a-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
+    <!-- Chart + data table side-by-side on wide screens (lg+); stack on narrow. -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      <div id="compare-a-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
+           style="min-height: 360px;"></div>
+      <div id="compare-a-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
+    </div>
   </section>
 
   <!-- Section B: paired-product, cross-dimension -->
@@ -552,7 +555,8 @@
       <div class="text-xs text-gray-500">免费引流 ⇄ 付费产品的因果耦合（PD-DF, HS-HF 并列）</div>
     </div>
     <div id="compare-b-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
-    <div id="compare-b-pairs" class="space-y-4"></div>
+    <!-- 2 pairs (PD-DF, HS-HF) side-by-side on wide screens; stack on narrow. -->
+    <div id="compare-b-pairs" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
   </section>
 </div><!-- /#mode-compare -->
 
@@ -2199,9 +2203,10 @@ async function saveScheduleConfig() {
   }, 300);
 }
 
-// Handle resize
+// Handle resize — covers single-product page (chart-*) and compare-analysis
+// page (compare-a-echarts, compare-b-*-{free,paid,scatter}).
 window.addEventListener('resize', () => {
-  document.querySelectorAll('[id^="chart-"]').forEach(el => {
+  document.querySelectorAll('[id^="chart-"], [id^="compare-a-echarts"], [id^="compare-b-"]').forEach(el => {
     const inst = echarts.getInstanceByDom(el);
     if (inst) inst.resize();
   });

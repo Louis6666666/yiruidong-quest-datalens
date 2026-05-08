@@ -7,6 +7,7 @@ import { closeDb } from '@config/database';
 import { closeBrowser } from '@scraper/browser';
 import { registerAllScrapers } from '@workers/register';
 import { startWeeklyScheduler } from '@workers/scheduler';
+import { runStartupCleanup, scheduleDailyCleanup } from '@services/startupCleanup';
 import apiRouter from '@routes/index';
 
 const app = express();
@@ -49,6 +50,12 @@ async function main() {
   try {
     // Run DB migrations on startup
     runMigrations();
+
+    // Reconcile zombie collection_runs + clean expired user_sessions before
+    // anything else inspects DB state — the scheduler trusts collection_runs
+    // to decide whether a run is in progress.
+    runStartupCleanup();
+    scheduleDailyCleanup();
 
     // Register all panel scrapers
     registerAllScrapers();

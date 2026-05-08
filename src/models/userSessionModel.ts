@@ -66,6 +66,24 @@ export const UserSessionModel = {
     getDb().prepare('DELETE FROM user_sessions WHERE user_id = ?').run(user_id);
   },
 
+  /** Self "logout other devices": revoke every session except the caller's. */
+  deleteAllForUserExcept(user_id: number, keep_token: string): number {
+    const info = getDb()
+      .prepare('DELETE FROM user_sessions WHERE user_id = ? AND token != ?')
+      .run(user_id, keep_token);
+    return info.changes;
+  },
+
+  /** Most recent session predating the given token. Used to surface
+   *  "previous login at X from Y" on the dashboard. */
+  findPreviousForUser(user_id: number, exclude_token: string): UserSession | null {
+    return getDb().prepare(
+      `SELECT * FROM user_sessions
+       WHERE user_id = ? AND token != ?
+       ORDER BY created_at DESC LIMIT 1`
+    ).get(user_id, exclude_token) as UserSession | undefined ?? null;
+  },
+
   /** Slide the expiry forward (e.g. on every authed request). */
   extendExpiry(token: string, new_expires_at: string): void {
     getDb().prepare('UPDATE user_sessions SET expires_at = ? WHERE token = ?')

@@ -22,12 +22,18 @@
     modal.id = 'users-modal';
     modal.className = 'fixed inset-0 z-40 flex items-start justify-center pt-16 bg-gray-950/80';
     modal.innerHTML = `
-      <div class="bg-gray-900 border border-gray-800 rounded-2xl shadow-xl w-full max-w-3xl max-h-[80vh] overflow-y-auto">
+      <div class="bg-gray-900 border border-gray-800 rounded-2xl shadow-xl w-full max-w-4xl max-h-[85vh] overflow-y-auto">
         <div class="flex items-center justify-between p-4 border-b border-gray-800">
-          <h2 class="text-lg font-semibold text-white">用户管理</h2>
+          <div class="flex items-center gap-3">
+            <h2 class="text-lg font-semibold text-white">用户管理</h2>
+            <div class="flex rounded overflow-hidden text-xs">
+              <button data-tab="users" class="users-tab px-3 py-1 bg-blue-600 text-white">用户</button>
+              <button data-tab="events" class="users-tab px-3 py-1 bg-gray-800 text-gray-300 hover:bg-gray-700">最近活动</button>
+            </div>
+          </div>
           <button id="users-close" class="text-gray-400 hover:text-white text-xl leading-none">×</button>
         </div>
-        <div class="p-4 space-y-4">
+        <div id="users-tab-pane" class="p-4 space-y-4">
           <section>
             <h3 class="text-sm font-semibold text-gray-300 mb-2">现有用户</h3>
             <div id="users-list" class="overflow-x-auto"></div>
@@ -60,12 +66,87 @@
             <div id="users-create-error" class="text-xs text-red-400 mt-2 hidden"></div>
           </section>
         </div>
+        <div id="events-tab-pane" class="p-4 hidden">
+          <h3 class="text-sm font-semibold text-gray-300 mb-2">最近 100 条活动</h3>
+          <div id="events-list" class="overflow-x-auto"></div>
+        </div>
       </div>
     `;
     document.body.appendChild(modal);
     modal.querySelector('#users-close').addEventListener('click', () => modal.classList.add('hidden'));
     modal.querySelector('#users-create').addEventListener('submit', handleCreate);
+    modal.querySelectorAll('.users-tab').forEach(b => b.addEventListener('click', () => switchTab(b.getAttribute('data-tab'))));
     return modal;
+  }
+
+  function switchTab(name) {
+    document.querySelectorAll('.users-tab').forEach(b => {
+      const active = b.getAttribute('data-tab') === name;
+      b.className = `users-tab px-3 py-1 ${active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`;
+    });
+    document.getElementById('users-tab-pane').classList.toggle('hidden', name !== 'users');
+    document.getElementById('events-tab-pane').classList.toggle('hidden', name !== 'events');
+    if (name === 'events') renderEventsList();
+    if (name === 'users') renderUsersList();
+  }
+
+  async function renderEventsList() {
+    const host = document.getElementById('events-list');
+    host.innerHTML = `<div class="text-xs text-gray-500 py-3">loading…</div>`;
+    let events;
+    try {
+      const res = await fetch('/api/users/events?limit=100', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`http ${res.status}`);
+      const body = await res.json();
+      events = body.data || [];
+    } catch (err) {
+      host.innerHTML = `<div class="text-xs text-red-400 py-3">load error: ${escapeHtml(err.message)}</div>`;
+      return;
+    }
+    if (!events.length) {
+      host.innerHTML = `<div class="text-xs text-gray-500 py-3">尚无活动记录</div>`;
+      return;
+    }
+    host.innerHTML = `
+      <table class="w-full text-xs text-gray-300">
+        <thead><tr class="border-b border-gray-800 text-gray-500">
+          <th class="text-left py-1 pr-2">Time (UTC)</th>
+          <th class="text-left py-1 pr-2">Event</th>
+          <th class="text-left py-1 pr-2">Actor</th>
+          <th class="text-left py-1 pr-2">Target</th>
+          <th class="text-left py-1 pr-2">IP</th>
+          <th class="text-left py-1 pr-2">Detail</th>
+        </tr></thead>
+        <tbody>
+          ${events.map(e => `
+            <tr class="border-b border-gray-900/60">
+              <td class="py-1 pr-2 text-gray-500 whitespace-nowrap">${escapeHtml(e.created_at)}</td>
+              <td class="py-1 pr-2">${eventTypeBadge(e.event_type)}</td>
+              <td class="py-1 pr-2 text-gray-400">${e.actor_id ?? '—'}</td>
+              <td class="py-1 pr-2 text-gray-400">${e.target_user_id ?? '—'}</td>
+              <td class="py-1 pr-2 text-gray-500">${escapeHtml(e.ip || '—')}</td>
+              <td class="py-1 pr-2 text-gray-500">${escapeHtml(e.detail || '')}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function eventTypeBadge(type) {
+    const colors = {
+      login_success: 'text-green-400',
+      login_fail:    'text-red-400',
+      logout:        'text-gray-400',
+      password_change: 'text-yellow-400',
+      role_change:   'text-blue-400',
+      user_created:  'text-cyan-400',
+      activate:      'text-green-400',
+      deactivate:    'text-orange-400',
+      sessions_revoked: 'text-yellow-400',
+    };
+    const cls = colors[type] || 'text-gray-300';
+    return `<span class="${cls}">${escapeHtml(type)}</span>`;
   }
 
   function escapeHtml(s) {

@@ -15,6 +15,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { logger } from '@config/logger';
 import { UserModel, type User, type UserRole, type SafeUser } from '@models/userModel';
 import { UserSessionModel } from '@models/userSessionModel';
+import { AuthEventsModel } from '@models/authEventsModel';
 
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_SALT_BYTES = 16;
@@ -88,9 +89,28 @@ export function login(
   meta: { ip?: string | null; userAgent?: string | null } = {},
 ): LoginResult {
   const user = UserModel.findByEmail(email);
-  if (!user) throw new AuthError('invalid_credentials', 'invalid email or password');
-  if (!user.is_active) throw new AuthError('inactive', 'account is deactivated');
+  if (!user) {
+    AuthEventsModel.insert({
+      event_type: 'login_fail', actor_id: null, target_user_id: null,
+      ip: meta.ip ?? null, user_agent: meta.userAgent ?? null,
+      detail: `email=${email} (no such user)`,
+    });
+    throw new AuthError('invalid_credentials', 'invalid email or password');
+  }
+  if (!user.is_active) {
+    AuthEventsModel.insert({
+      event_type: 'login_fail', actor_id: null, target_user_id: user.id,
+      ip: meta.ip ?? null, user_agent: meta.userAgent ?? null,
+      detail: 'account inactive',
+    });
+    throw new AuthError('inactive', 'account is deactivated');
+  }
   if (!verifyPassword(password, user.password_hash)) {
+    AuthEventsModel.insert({
+      event_type: 'login_fail', actor_id: null, target_user_id: user.id,
+      ip: meta.ip ?? null, user_agent: meta.userAgent ?? null,
+      detail: 'wrong password',
+    });
     throw new AuthError('invalid_credentials', 'invalid email or password');
   }
   const token = randomBytes(SESSION_TOKEN_BYTES).toString('hex');
@@ -100,6 +120,11 @@ export function login(
     ip: meta.ip ?? null, user_agent: meta.userAgent ?? null,
   });
   UserModel.touchLastLogin(user.id);
+  AuthEventsModel.insert({
+    event_type: 'login_success', actor_id: user.id, target_user_id: user.id,
+    ip: meta.ip ?? null, user_agent: meta.userAgent ?? null,
+    detail: null,
+  });
   logger.info('user login', { userId: user.id, email: user.email, ip: meta.ip });
   return { user: UserModel.toSafe(user), token, expiresAt };
 }
@@ -137,6 +162,37 @@ export function changePassword(userId: number, newPassword: string): void {
   UserModel.updatePasswordHash(userId, hash);
   // Invalidate all sessions so the user must re-login with the new password.
   UserSessionModel.deleteAllForUser(userId);
+}
+
+/**
+ * Self-service password change: verify current password before swapping.
+ * Throws on weak new password or wrong current password. Caller is the
+ * authed user themselves; we keep their CURRENT session alive (caller's
+ * cookie still works) and only revoke other devices.
+ */
+export function changeOwnPassword(
+  userId: number,
+  currentPassword: string,
+  newPassword: string,
+  keepSessionToken: string,
+): void {
+  const user = UserModel.findById(userId);
+  if (!user) throw new AuthError('not_found', 'user not found');
+  if (!verifyPassword(currentPassword, user.password_hash)) {
+    AuthEventsModel.insert({
+      event_type: 'password_change', actor_id: userId, target_user_id: userId,
+      detail: 'wrong current password (rejected)',
+    });
+    throw new AuthError('invalid_credentials', 'current password is wrong');
+  }
+  const hash = hashPassword(newPassword);
+  UserModel.updatePasswordHash(userId, hash);
+  // Revoke every session except the one the caller is using right now.
+  UserSessionModel.deleteAllForUserExcept(userId, keepSessionToken);
+  AuthEventsModel.insert({
+    event_type: 'password_change', actor_id: userId, target_user_id: userId,
+    detail: 'self-service',
+  });
 }
 
 /** Slide an authed session's expiry to "now + 7 days". */

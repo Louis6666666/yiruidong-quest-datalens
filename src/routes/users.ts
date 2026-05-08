@@ -19,11 +19,13 @@ import { Router, type Request, type Response } from 'express';
 import { logger } from '@config/logger';
 import { UserModel, type UserRole } from '@models/userModel';
 import { UserSessionModel } from '@models/userSessionModel';
+import { AuthEventsModel } from '@models/authEventsModel';
 import {
   login as svcLogin,
   logout as svcLogout,
   createUser as svcCreateUser,
   changePassword as svcChangePassword,
+  changeOwnPassword as svcChangeOwnPassword,
   AuthError,
   SESSION_LIFETIME,
 } from '@services/authUserService';
@@ -97,12 +99,55 @@ router.post('/login', (req, res) => {
 
 router.post('/logout', requireAuth, (req, res) => {
   if (req.sessionToken) svcLogout(req.sessionToken);
+  AuthEventsModel.insert({
+    event_type: 'logout', actor_id: req.user!.id, target_user_id: req.user!.id,
+  });
   clearSessionCookie(res);
   res.json({ ok: true });
 });
 
 router.get('/me', requireAuth, (req, res) => {
-  res.json({ ok: true, data: req.user });
+  // Surface "your previous login at X from Y" so the operator can spot a
+  // session they don't recognize. Pulled from user_sessions, excluding the
+  // current cookie's session.
+  let previousLogin: { at: string; ip: string | null } | null = null;
+  if (req.sessionToken) {
+    const prev = UserSessionModel.findPreviousForUser(req.user!.id, req.sessionToken);
+    if (prev) previousLogin = { at: prev.created_at, ip: prev.ip };
+  }
+  res.json({ ok: true, data: { ...req.user, previousLogin } });
+});
+
+/** Self password change. Verifies current password, swaps hash, revokes
+ *  every OTHER session (caller's stays alive). */
+router.post('/me/password', requireAuth, (req, res) => {
+  const { current, next } = (req.body ?? {}) as { current?: string; next?: string };
+  if (!current || !next) {
+    res.status(400).json({ ok: false, error: 'current and next required' });
+    return;
+  }
+  try {
+    svcChangeOwnPassword(req.user!.id, current, next, req.sessionToken!);
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof AuthError) {
+      res.status(err.code === 'invalid_credentials' ? 401 : 400)
+        .json({ ok: false, error: err.message });
+    } else {
+      logger.error('self password change error', { err: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ ok: false, error: 'internal error' });
+    }
+  }
+});
+
+/** Self "logout other devices". Returns the number of revoked sessions. */
+router.post('/me/sessions/revoke-others', requireAuth, (req, res) => {
+  const removed = UserSessionModel.deleteAllForUserExcept(req.user!.id, req.sessionToken!);
+  AuthEventsModel.insert({
+    event_type: 'sessions_revoked', actor_id: req.user!.id, target_user_id: req.user!.id,
+    detail: `${removed} session(s)`,
+  });
+  res.json({ ok: true, data: { revoked: removed } });
 });
 
 router.get('/', requireAuth, requireRole('admin'), (_req, res) => {
@@ -122,6 +167,10 @@ router.post('/', requireAuth, requireRole('admin'), (req, res) => {
   }
   try {
     const user = svcCreateUser({ email, password, role, display_name: display_name ?? null });
+    AuthEventsModel.insert({
+      event_type: 'user_created', actor_id: req.user!.id, target_user_id: user.id,
+      detail: `email=${user.email}, role=${user.role}`,
+    });
     logger.info('admin created user', { actor: req.user!.id, target: user.id, role: user.role });
     res.status(201).json({ ok: true, data: user });
   } catch (err) {
@@ -132,6 +181,17 @@ router.post('/', requireAuth, requireRole('admin'), (req, res) => {
       res.status(500).json({ ok: false, error: 'internal error' });
     }
   }
+});
+
+/** GET /api/users/events — recent auth audit log (admin-only). Optional
+ *  ?target=<userId> filters to one user. */
+router.get('/events', requireAuth, requireRole('admin'), (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 1000);
+  const target = req.query.target ? Number(req.query.target) : null;
+  const data = target && Number.isFinite(target)
+    ? AuthEventsModel.forTargetUser(target, limit)
+    : AuthEventsModel.recent(limit);
+  res.json({ ok: true, data, total: data.length });
 });
 
 router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
@@ -163,8 +223,21 @@ router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
     }
   }
   try {
-    if (body.role) UserModel.updateRole(id, body.role);
-    if (typeof body.is_active === 'boolean') UserModel.setActive(id, body.is_active);
+    const before = target;
+    if (body.role && body.role !== before.role) {
+      UserModel.updateRole(id, body.role);
+      AuthEventsModel.insert({
+        event_type: 'role_change', actor_id: req.user!.id, target_user_id: id,
+        detail: `${before.role} → ${body.role}`,
+      });
+    }
+    if (typeof body.is_active === 'boolean' && Boolean(body.is_active) !== Boolean(before.is_active)) {
+      UserModel.setActive(id, body.is_active);
+      AuthEventsModel.insert({
+        event_type: body.is_active ? 'activate' : 'deactivate',
+        actor_id: req.user!.id, target_user_id: id,
+      });
+    }
     if (body.display_name !== undefined) {
       // No dedicated setter — reuse direct stmt path. Keep null/empty as null.
       const value = body.display_name && body.display_name.trim() ? body.display_name.trim() : null;
@@ -174,6 +247,10 @@ router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
     }
     if (body.password) {
       svcChangePassword(id, body.password);
+      AuthEventsModel.insert({
+        event_type: 'password_change', actor_id: req.user!.id, target_user_id: id,
+        detail: 'admin reset',
+      });
     }
     if (body.is_active === false) {
       // Sign the target out everywhere when deactivated.
@@ -219,6 +296,10 @@ router.delete('/:id', requireAuth, requireRole('admin'), (req, res) => {
   }
   UserModel.setActive(id, false);
   UserSessionModel.deleteAllForUser(id);
+  AuthEventsModel.insert({
+    event_type: 'deactivate', actor_id: req.user!.id, target_user_id: id,
+    detail: 'via DELETE /api/users/:id',
+  });
   logger.info('admin deactivated user', { actor: req.user!.id, target: id });
   res.json({ ok: true });
 });

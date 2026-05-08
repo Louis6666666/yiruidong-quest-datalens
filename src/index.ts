@@ -8,6 +8,7 @@ import { closeBrowser } from '@scraper/browser';
 import { registerAllScrapers } from '@workers/register';
 import { startWeeklyScheduler } from '@workers/scheduler';
 import { runStartupCleanup, scheduleDailyCleanup } from '@services/startupCleanup';
+import { backupNow, pruneOldBackups, scheduleDailyBackup } from '@services/sqliteBackup';
 import apiRouter from '@routes/index';
 
 const app = express();
@@ -56,6 +57,13 @@ async function main() {
     // to decide whether a run is in progress.
     runStartupCleanup();
     scheduleDailyCleanup();
+
+    // Take an initial SQLite backup on boot (no-op if today's already exists
+    // because the file overwrites cleanly — same date stamp same name) and
+    // schedule daily thereafter. Hot backup uses better-sqlite3 .backup()
+    // so it's safe alongside live reads/writes.
+    void backupNow().then(() => pruneOldBackups());
+    scheduleDailyBackup();
 
     // Register all panel scrapers
     registerAllScrapers();

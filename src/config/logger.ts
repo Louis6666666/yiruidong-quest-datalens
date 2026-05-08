@@ -38,13 +38,19 @@ const transports: winston.transport[] = [
 
 // File transport gives us a persisted log alongside the colorized console
 // output — useful for grepping through long backfill runs after the fact.
-// One file per local day; old files are kept until manually cleaned.
+// Filename includes the local date at startup (`server-YYYY-MM-DD.log`).
+// Within a single backend run, winston rotates within that filename when
+// 10MB is reached (.log → .log.1 → .log.2 ... up to 5 files), so a
+// long-running process stays bounded at ~50MB regardless of how chatty
+// it gets. Past days' files (different dateTag) are not auto-deleted —
+// rely on the SQLite-style daily backup retention plus manual cleanup
+// for those (or pair with logrotate / a tmpfiles.d entry in prod).
 try {
   transports.push(
     new winston.transports.File({
       filename: LOG_FILE,
       format: fileFormat,
-      maxsize: 50 * 1024 * 1024, // 50MB safety cap per file
+      maxsize: 10 * 1024 * 1024, // 10 MB rotation threshold
       maxFiles: 5,
       tailable: true,
     }),

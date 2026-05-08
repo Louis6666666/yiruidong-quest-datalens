@@ -12,8 +12,13 @@ import type { ProductDateRange } from '../scripts/backfillPlanner';
 import { addDays, formatDate, parseLocalDate } from '@scraper/analyticsCsvClient';
 import { RateLimitError, withRateLimitRetry } from '@scraper/rateLimit';
 import { getCooldownState, jitter } from '@scraper/pacing';
+import { requireAuth, requireRole } from '../middleware/auth';
 
 const router = Router();
+// All scrape routes require an authenticated user. Read-only views
+// (GET /runs, GET /scheduler) only require viewer; mutating routes require
+// operator. Wired per-route below rather than via router.use(...) so the
+// role tier is visible at the call site.
 
 /**
  * POST /api/scrape/run
@@ -25,7 +30,7 @@ const router = Router();
  * If productIds omitted, scrapes all products.
  * If panels omitted, scrapes all registered panels.
  */
-router.post('/run', async (req: Request, res: Response) => {
+router.post('/run', requireAuth, requireRole('operator'), async (req: Request, res: Response) => {
   try {
     const { productIds, panels, dateRange, productDateRanges, funnelAttributions, forceRecollect } = req.body as {
       productIds?: string[];
@@ -108,7 +113,7 @@ router.post('/run', async (req: Request, res: Response) => {
  * Get recent collection run history.
  * Query: ?productId=xxx&limit=20
  */
-router.get('/runs', (req: Request, res: Response) => {
+router.get('/runs', requireAuth, (req: Request, res: Response) => {
   try {
     const { productId, limit } = req.query;
     const limitNum = Math.min(Math.max(parseInt(limit as string, 10) || 20, 1), 100);
@@ -151,7 +156,7 @@ router.get('/runs', (req: Request, res: Response) => {
  *
  * The range is split into Mon–Sun natural weeks. Partial weeks at boundaries are trimmed.
  */
-router.post('/backfill', async (req: Request, res: Response) => {
+router.post('/backfill', requireAuth, requireRole('operator'), async (req: Request, res: Response) => {
   try {
     const {
       weeks,
@@ -364,7 +369,7 @@ router.post('/backfill', async (req: Request, res: Response) => {
  * GET /api/scrape/scheduler
  * Get the scheduler status and config.
  */
-router.get('/scheduler', (_req: Request, res: Response) => {
+router.get('/scheduler', requireAuth, (_req: Request, res: Response) => {
   res.json({ ok: true, ...getSchedulerStatus(), cooldown: getCooldownState() });
 });
 
@@ -373,7 +378,7 @@ router.get('/scheduler', (_req: Request, res: Response) => {
  * Update scheduler configuration.
  * Body: { enabled?: boolean, mode?: 'weekly'|'daily', day_of_week?: 0-6, hour?: 0-23, minute?: 0-59 }
  */
-router.put('/scheduler', (req: Request, res: Response) => {
+router.put('/scheduler', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
   try {
     const { enabled, mode, day_of_week, hour, minute } = req.body;
     const update: Record<string, any> = {};
@@ -398,7 +403,7 @@ router.put('/scheduler', (req: Request, res: Response) => {
  * Manually trigger a collection run for the latest complete week.
  * Returns immediately; the scrape runs in the background.
  */
-router.post('/trigger', async (_req: Request, res: Response) => {
+router.post('/trigger', requireAuth, requireRole('operator'), async (_req: Request, res: Response) => {
   const status = getSchedulerStatus();
   if (status.running) {
     res.json({ ok: false, error: 'A collection run is already in progress' });

@@ -40,11 +40,11 @@
     </div>
   </div>
   <div class="flex items-center gap-4">
-    <button onclick="triggerScrape()" id="btn-scrape"
+    <button onclick="triggerScrape()" id="btn-scrape" data-min-role="operator"
       class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-all flex items-center gap-1.5">
       <span id="scrape-icon">&#8635;</span> Sync Data
     </button>
-    <button onclick="toggleSchedulePanel()" id="btn-schedule"
+    <button onclick="toggleSchedulePanel()" id="btn-schedule" data-min-role="operator"
       class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-700 hover:bg-gray-600 text-gray-300 transition-all flex items-center gap-1.5">
       &#9200; Schedule
     </button>
@@ -52,11 +52,12 @@
     <div class="text-xs text-gray-500">
       <span id="sync-time">Loading...</span>
     </div>
+    <div id="user-menu" class="flex items-center gap-3"></div>
   </div>
 </div>
 
 <!-- Schedule Configuration Panel (hidden by default) -->
-<div id="schedule-panel" class="hidden border-b border-gray-800 bg-gray-900/50 px-6 py-4">
+<div id="schedule-panel" data-min-role="operator" class="hidden border-b border-gray-800 bg-gray-900/50 px-6 py-4">
   <div class="flex items-center justify-between mb-3">
     <div class="text-sm font-semibold text-white">Scheduled Data Collection</div>
     <div class="text-xs text-gray-500" id="schedule-status"></div>
@@ -564,6 +565,8 @@
 <script src="./periodUtils.js"></script>
 <script src="./chartUtils.js"></script>
 <script src="./comparePage.js"></script>
+<script src="./loginPage.js"></script>
+<script src="./usersPage.js"></script>
 <script>
 let PRODUCT_ID = '23963943953294730';
 let currentProduct = null; // full product object from API
@@ -1876,6 +1879,21 @@ function onProductChange() {
 
 async function loadAll() {
   try {
+    // 1) Auth gate: every dashboard route is now login-required (qd_session
+    //    cookie + role check on the server). If /me returns 401, render the
+    //    login overlay and stop init — the page will reload after a successful
+    //    login and re-enter this function with req.user populated.
+    const meRes = await fetch(`${API}/users/me`, { credentials: 'same-origin' });
+    if (meRes.status === 401) {
+      if (window.LoginPage) window.LoginPage.show();
+      return;
+    }
+    if (!meRes.ok) throw new Error(`/me http ${meRes.status}`);
+    const meBody = await meRes.json();
+    window.currentUser = meBody.data;
+    setupRoleGates(window.currentUser.role);
+    setupUserMenu(window.currentUser);
+
     // Load products first (builds selector, sets currentProduct)
     await loadProducts();
 
@@ -1907,6 +1925,62 @@ async function loadAll() {
 }
 
 window.addEventListener('load', loadAll);
+
+// ── Auth helpers ─────────────────────────────────────────────────────────
+const ROLE_RANK = { viewer: 1, operator: 2, admin: 3 };
+function roleAtLeast(role, min) { return (ROLE_RANK[role] || 0) >= (ROLE_RANK[min] || 0); }
+
+/**
+ * Hide every element marked with `data-min-role="..."` if the current user's
+ * role doesn't reach that tier. The data attribute is the source of truth so
+ * the HTML stays declarative; we never sprinkle `if (role===...)` through
+ * the inline JS.
+ */
+function setupRoleGates(role) {
+  document.querySelectorAll('[data-min-role]').forEach(el => {
+    const min = el.getAttribute('data-min-role');
+    if (!roleAtLeast(role, min)) el.classList.add('hidden');
+  });
+}
+
+function setupUserMenu(user) {
+  const host = document.getElementById('user-menu');
+  if (!host) return;
+  const adminLink = roleAtLeast(user.role, 'admin')
+    ? `<button id="user-menu-users" class="text-xs text-blue-400 hover:text-blue-300">用户管理</button>`
+    : '';
+  host.innerHTML = `
+    <span class="text-xs text-gray-400">
+      <span id="user-menu-email"></span>
+      <span class="text-gray-600">·</span>
+      <span class="text-gray-500">${user.role}</span>
+    </span>
+    ${adminLink}
+    <button id="user-menu-logout" class="text-xs text-gray-400 hover:text-white">登出</button>
+  `;
+  // textContent for email so a hostile display_name can't inject HTML.
+  document.getElementById('user-menu-email').textContent = user.display_name || user.email;
+  document.getElementById('user-menu-logout').addEventListener('click', async () => {
+    await fetch(`${API}/users/logout`, { method: 'POST', credentials: 'same-origin' });
+    window.location.reload();
+  });
+  const usersBtn = document.getElementById('user-menu-users');
+  if (usersBtn && window.UsersPage) {
+    usersBtn.addEventListener('click', () => window.UsersPage.open());
+  }
+}
+
+/** Wrap fetch so a 401 mid-session bounces to the login overlay. */
+const _origFetch = window.fetch;
+window.fetch = async function(...args) {
+  const res = await _origFetch.apply(this, args);
+  if (res.status === 401 && window.LoginPage) {
+    // Don't show on the very first /me call (loadAll handles that); only on
+    // subsequent fetches that lost their session unexpectedly.
+    if (window.currentUser) window.LoginPage.show();
+  }
+  return res;
+};
 
 // ── Scrape Trigger ─────────────────────────
 let scrapePolling = null;

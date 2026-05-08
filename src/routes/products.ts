@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { ProductService } from '@services/productService';
 import { logger } from '@config/logger';
+import { requireAuth, requireRole } from '../middleware/auth';
 
 const router = Router();
 
@@ -8,7 +9,7 @@ const router = Router();
  * GET /api/products
  * List all active products
  */
-router.get('/', (_req: Request, res: Response) => {
+router.get('/', requireAuth, (_req: Request, res: Response) => {
   try {
     const products = ProductService.listProducts();
     res.json({ ok: true, data: products, total: products.length });
@@ -23,7 +24,7 @@ router.get('/', (_req: Request, res: Response) => {
  * GET /api/products/:id
  * Get a single product with latest panel data
  */
-router.get('/:id', (req: Request, res: Response) => {
+router.get('/:id', requireAuth, (req: Request, res: Response) => {
   const id = req.params.id;
   if (!id) {
     res.status(400).json({ ok: false, error: 'Invalid product id' });
@@ -47,7 +48,7 @@ router.get('/:id', (req: Request, res: Response) => {
  * POST /api/products
  * Upsert a product (create or update)
  */
-router.post('/', (req: Request, res: Response) => {
+router.post('/', requireAuth, requireRole('admin'), (req: Request, res: Response) => {
   const { id, name, platform, product_type, status, build_version, category, organization } = req.body;
   if (!id || !name) {
     res.status(400).json({ ok: false, error: 'id and name are required' });

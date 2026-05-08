@@ -9,8 +9,11 @@ import { aggregateSnapshots } from '@services/panelAggregator';
 import { logger } from '@config/logger';
 import { getDb } from '@config/database';
 import type { PanelName } from '../types/panels';
+import { requireAuth } from '../middleware/auth';
 
 const router = Router();
+// Every panel endpoint reads sensitive product data; viewer is the floor.
+router.use(requireAuth);
 
 interface PanelModel {
   find: (pid: string, limit?: number, ...args: any[]) => any[];

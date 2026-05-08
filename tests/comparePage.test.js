@@ -117,6 +117,7 @@ test('buildSeries returns daily series for granularity=day, weekly point for gra
   const snapshots = [
     {
       snapshot_date: '2026-05-03',
+      period_days: 7,
       reach: 232057,
       ts_funnel: JSON.stringify([
         { date: '2026-04-27', reach: 30000, clicks: 400, conversions: 50 },
@@ -136,9 +137,9 @@ test('buildSeries dedups duplicate days from overlapping windows', () => {
   const { buildSeries, METRIC_BY_KEY } = loadComparePage();
   const reach = METRIC_BY_KEY.reach;
   const snapshots = [
-    { snapshot_date: '2026-05-03', ts_funnel: [{ date: '2026-04-27', reach: 100, clicks: 0, conversions: 0 }] },
+    { snapshot_date: '2026-05-03', period_days: 7, ts_funnel: [{ date: '2026-04-27', reach: 100, clicks: 0, conversions: 0 }] },
     // Same date appears in two consecutive snapshots — should dedup, keep first.
-    { snapshot_date: '2026-05-10', ts_funnel: [{ date: '2026-04-27', reach: 999, clicks: 0, conversions: 0 }] },
+    { snapshot_date: '2026-05-10', period_days: 7, ts_funnel: [{ date: '2026-04-27', reach: 999, clicks: 0, conversions: 0 }] },
   ];
   const out = buildSeries(snapshots, reach, 'day');
   assert.equal(out.length, 1);
@@ -149,12 +150,31 @@ test('buildSeries drops null/undefined weekly KPI values (gap, not zero)', () =>
   const { buildSeries, METRIC_BY_KEY } = loadComparePage();
   const arppu = METRIC_BY_KEY.arppu;
   const snapshots = [
-    { snapshot_date: '2026-04-26', kpis: [{ label: 'addon_kpi_arppu', numeric: 12 }] },
-    { snapshot_date: '2026-05-03', kpis: [] },              // missing — should be skipped
-    { snapshot_date: '2026-05-10', kpis: [{ label: 'addon_kpi_arppu', numeric: 14 }] },
+    { snapshot_date: '2026-04-26', period_days: 7, kpis: [{ label: 'addon_kpi_arppu', numeric: 12 }] },
+    { snapshot_date: '2026-05-03', period_days: 7, kpis: [] },              // missing — should be skipped
+    { snapshot_date: '2026-05-10', period_days: 7, kpis: [{ label: 'addon_kpi_arppu', numeric: 14 }] },
   ];
   const out = buildSeries(snapshots, arppu, 'week');
   assert.deepEqual(out.map(r => r.x), ['2026-04-26', '2026-05-10']);
+});
+
+test('buildSeries with granularity=month picks period_days 28..31 rows and skips weekly', () => {
+  const { buildSeries, METRIC_BY_KEY } = loadComparePage();
+  const arppu = METRIC_BY_KEY.arppu;
+  const snapshots = [
+    // Mixed weekly + monthly — granularity='month' must pick only monthly.
+    { snapshot_date: '2026-04-26', period_days: 7,  kpis: [{ label: 'addon_kpi_arppu', numeric: 12 }] },
+    { snapshot_date: '2026-05-03', period_days: 7,  kpis: [{ label: 'addon_kpi_arppu', numeric: 14 }] },
+    { snapshot_date: '2026-04-30', period_days: 30, kpis: [{ label: 'addon_kpi_arppu', numeric: 15 }] },
+    { snapshot_date: '2026-03-31', period_days: 31, kpis: [{ label: 'addon_kpi_arppu', numeric: 13 }] },
+    { snapshot_date: '2026-02-28', period_days: 28, kpis: [{ label: 'addon_kpi_arppu', numeric: 11 }] },
+  ];
+  const monthOut = buildSeries(snapshots, arppu, 'month');
+  assert.deepEqual(monthOut.map(r => r.x), ['2026-04-30', '2026-03-31', '2026-02-28']);
+  assert.deepEqual(monthOut.map(r => r.y), [15, 13, 11]);
+  // And week granularity must STILL only see the weekly rows.
+  const weekOut = buildSeries(snapshots, arppu, 'week');
+  assert.deepEqual(weekOut.map(r => r.x), ['2026-04-26', '2026-05-03']);
 });
 
 test('realignToLaunch converts dates to weeks-since-launch integer offsets', () => {
@@ -242,11 +262,19 @@ test('filterSnapshotsByRange passes through when start/end are null (no filter)'
   assert.equal(filterSnapshotsByRange(snaps, null, null).length, 2);
 });
 
-test('unionWeeks dedups + sorts snapshot_dates across multiple products', () => {
+test('unionWeeks dedups + sorts snapshot_dates across multiple products, skipping monthly rows', () => {
   const { unionWeeks } = loadComparePage();
   const out = unionWeeks({
-    PD: [{ snapshot_date: '2026-04-26' }, { snapshot_date: '2026-05-03' }],
-    HS: [{ snapshot_date: '2026-02-15' }, { snapshot_date: '2026-04-26' }],  // overlap on 04-26
+    PD: [
+      { snapshot_date: '2026-04-26', period_days: 7 },
+      { snapshot_date: '2026-05-03', period_days: 7 },
+      { snapshot_date: '2026-04-30', period_days: 30 },  // monthly — must be excluded
+    ],
+    HS: [
+      { snapshot_date: '2026-02-15', period_days: 7 },
+      { snapshot_date: '2026-04-26', period_days: 7 },   // overlap on 04-26
+      { snapshot_date: '2026-02-28', period_days: 28 },  // monthly — excluded
+    ],
   });
   assert.deepEqual(out, ['2026-02-15', '2026-04-26', '2026-05-03']);
 });

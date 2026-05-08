@@ -222,13 +222,19 @@
   }
 
   /**
-   * Build the union of weekly snapshot_dates across multiple products' snapshot
-   * arrays. Returns ascending-sorted unique 'YYYY-MM-DD' strings (Sundays).
+   * Build the union of WEEKLY snapshot_dates across multiple products. Returns
+   * ascending-sorted unique 'YYYY-MM-DD' Sundays. Monthly snapshots are
+   * intentionally excluded — they have month-end dates (e.g., 2026-04-30
+   * which is a Thursday) that would render nonsense week-range labels in
+   * the From/To dropdowns. The range filter still catches monthly rows
+   * later because it compares snapshot_date as a string.
    */
   function unionWeeks(snapshotsByProduct) {
     const set = new Set();
     for (const arr of Object.values(snapshotsByProduct)) {
-      for (const s of arr || []) if (s && s.snapshot_date) set.add(String(s.snapshot_date));
+      for (const s of arr || []) {
+        if (s && s.snapshot_date && s.period_days === 7) set.add(String(s.snapshot_date));
+      }
     }
     return [...set].sort();
   }
@@ -236,9 +242,16 @@
   // ── State ───────────────────────────────────────────────────────────────────
 
   // Always fetch enough history that any preset (4W..All) can be served from
-  // cache without re-fetching. 104 weeks ≈ 2 years; the longest currently
-  // tracked product has 78 weeks, so this is comfortably above ceiling.
-  const FETCH_LIMIT_WEEKS = 104;
+  // cache without re-fetching. We pull both weekly snapshots (period_days=7)
+  // and monthly snapshots (period_days in 28..31) from the same panel_*
+  // tables; 200 rows comfortably covers 78 weekly + 18 monthly per product
+  // with headroom for future growth.
+  const FETCH_LIMIT_WEEKS = 200;
+
+  /** Predicate: a row is a weekly snapshot. */
+  const isWeekly  = s => s && s.period_days === 7;
+  /** Predicate: a row is a monthly snapshot (28/29/30/31-day window). */
+  const isMonthly = s => s && s.period_days >= 28 && s.period_days <= 31;
 
   const state = {
     products: [],
@@ -334,19 +347,32 @@
   function buildSeries(snapshots, metric, granularity) {
     if (!snapshots || !snapshots.length) return [];
     if (granularity === 'day') {
+      // Day points come from ts_* JSON in WEEKLY snapshots only — monthly
+      // snapshot ts_* arrays span the same days but were captured in a
+      // different scrape window, so blending the two would double-count.
       const out = [];
-      for (const s of snapshots) {
+      for (const s of snapshots.filter(isWeekly)) {
         const days = metric.day(s) || [];
         for (const d of days) {
           if (d.value != null && !Number.isNaN(d.value)) out.push({ x: d.date, y: d.value, date: d.date });
         }
       }
-      // Dedup by date in case overlapping windows ever push the same day twice.
       const seen = new Set();
       return out.filter(r => seen.has(r.x) ? false : (seen.add(r.x), true));
     }
-    // week granularity
+    if (granularity === 'month') {
+      // Month points come from MONTHLY snapshots: one Meta-deduped KPI per
+      // month-end. metric.week(s) reads from s.kpis JSON which Meta returns
+      // populated for whatever date range the scrape used (week or month),
+      // so the same extractor applies to both — no separate metric.month().
+      return snapshots
+        .filter(isMonthly)
+        .map(s => ({ x: s.snapshot_date, y: metric.week(s), date: s.snapshot_date }))
+        .filter(r => r.y != null && !Number.isNaN(r.y));
+    }
+    // 'week': weekly KPIs straight from the period_days=7 rows' kpis JSON.
     return snapshots
+      .filter(isWeekly)
       .map(s => ({ x: s.snapshot_date, y: metric.week(s), date: s.snapshot_date }))
       .filter(r => r.y != null && !Number.isNaN(r.y));
   }
@@ -449,7 +475,6 @@
     host.querySelectorAll('.compare-a-gran').forEach(el => {
       el.addEventListener('click', () => {
         const g = el.getAttribute('data-gran');
-        if (g === 'month') return;  // disabled in v1
         state.sectionA.granularity = g;
         renderControlsA();
         renderChartA();
@@ -532,13 +557,12 @@
     const opts = [
       { v: 'day', label: '按周(日颗粒度)' },
       { v: 'week', label: '按月(周颗粒度)' },
-      { v: 'month', label: '按年(月颗粒度·v2)', disabled: true },
+      { v: 'month', label: '按年(月颗粒度)' },
     ];
     return opts.map(o => {
       const active = o.v === current;
       const base = 'px-2 py-1';
-      const cls2 = o.disabled ? 'bg-gray-800 text-gray-600 cursor-not-allowed'
-        : active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700';
+      const cls2 = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700';
       return `<button data-gran="${o.v}" class="${cls} ${base} ${cls2}">${o.label}</button>`;
     }).join('');
   }
@@ -733,7 +757,6 @@
     host.querySelectorAll('.compare-b-gran').forEach(el => {
       el.addEventListener('click', () => {
         const g = el.getAttribute('data-gran');
-        if (g === 'month') return;
         state.sectionB.granularity = g;
         renderControlsB();
         renderPairsB();

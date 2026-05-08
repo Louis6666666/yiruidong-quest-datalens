@@ -827,12 +827,24 @@
     const freeProd = state.products.find(p => p.id === pair.freeId);
     const paidProd = state.products.find(p => p.id === pair.paidId);
 
+    // PRODUCT_PAIRS is hard-coded; if a product was renamed / deleted /
+    // never added to the products table, render a friendly placeholder
+    // instead of crashing on the .product_type read.
+    if (!freeProd || !paidProd) {
+      const missing = [
+        !freeProd && `freeId=${pair.freeId}`,
+        !paidProd && `paidId=${pair.paidId}`,
+      ].filter(Boolean).join(', ');
+      dom.innerHTML = `<div class="text-xs text-gray-500 py-6 text-center">配对 ${escapeHtml(pair.label)} 缺失产品 (${escapeHtml(missing)})</div>`;
+      return;
+    }
+
     if (!freeMetric.applies.includes(freeProd.product_type)) {
-      dom.innerHTML = `<div class="text-xs text-gray-500 py-6 text-center">免费侧指标 "${freeMetric.label}" 不适用 ${freeProd.product_type}</div>`;
+      dom.innerHTML = `<div class="text-xs text-gray-500 py-6 text-center">免费侧指标 "${escapeHtml(freeMetric.label)}" 不适用 ${escapeHtml(freeProd.product_type)}</div>`;
       return;
     }
     if (!paidMetric.applies.includes(paidProd.product_type)) {
-      dom.innerHTML = `<div class="text-xs text-gray-500 py-6 text-center">付费侧指标 "${paidMetric.label}" 不适用 ${paidProd.product_type}</div>`;
+      dom.innerHTML = `<div class="text-xs text-gray-500 py-6 text-center">付费侧指标 "${escapeHtml(paidMetric.label)}" 不适用 ${escapeHtml(paidProd.product_type)}</div>`;
       return;
     }
 

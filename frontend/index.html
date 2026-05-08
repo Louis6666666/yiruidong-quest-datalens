@@ -4,8 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Quest DataLens</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+  <!-- Vendored locally so the dashboard works on internal LAN with no
+       outbound internet. Sources captured 2026-05-08:
+         - tailwindcss.js  : https://cdn.tailwindcss.com (JIT runtime)
+         - echarts.min.js  : https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js
+       Re-fetch with `curl -sSL <url> -o frontend/vendor/<file>` when bumping. -->
+  <script src="./vendor/tailwindcss.js"></script>
+  <script src="./vendor/echarts.min.js"></script>
   <style>
     body { background: #0f1117; color: #e2e8f0; font-family: 'SF Pro Display', -apple-system, sans-serif; }
     .card { background: #1a1d2e; border: 1px solid #2a2d3e; border-radius: 12px; }
@@ -813,6 +818,17 @@ async function setFunnelAttribution(attr) {
 }
 
 // ── Utility ──────────────────────────────
+/** HTML-escape a value for safe interpolation into innerHTML. Use this
+ *  for any string that came from a data source (Meta dashboard CSV,
+ *  product table, etc.) before splatting it into a template literal.
+ *  textContent / DOM-construction is preferred when feasible; this helper
+ *  exists for the table-rendering paths that generate many rows at once. */
+function escapeHtml(s) {
+  if (s == null) return '';
+  return String(s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 function fmt(n) {
   if (n == null) return '—';
   if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
@@ -1493,7 +1509,7 @@ function renderRevenue() {
         </tr></thead>
         <tbody>
           ${r.addon_items.map(item => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
-            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${item.item || '—'}</td>
+            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${escapeHtml(item.item) || '—'}</td>
             <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(item.revenue)}</td>
             <td class="py-2 pr-4 text-right text-gray-300">${item.entitlements != null ? fmt(item.entitlements) : '—'}</td>
             <td class="py-2 text-right text-gray-300">${item.first_time != null ? fmt(item.first_time) : '—'}</td>
@@ -1539,7 +1555,7 @@ function renderRevenue() {
             </tr></thead>
             <tbody>
               ${r.ts_refunds_by_reason.map(row => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
-                <td class="py-2 pr-4 text-gray-300">${row.reason || '—'}</td>
+                <td class="py-2 pr-4 text-gray-300">${escapeHtml(row.reason) || '—'}</td>
                 <td class="py-2 text-right text-red-400 font-semibold">${fmtUSD(row.revenue)}</td>
               </tr>`).join('')}
             </tbody>
@@ -1789,7 +1805,7 @@ function renderAddon() {
         </tr></thead>
         <tbody>
           ${a.entitlement_sources.map(s => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
-            <td class="py-2 pr-4 text-gray-300">${s.source || '—'}</td>
+            <td class="py-2 pr-4 text-gray-300">${escapeHtml(s.source) || '—'}</td>
             <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(s.revenue)}</td>
             <td class="py-2 text-right text-blue-400">${fmt(s.entitlements)}</td>
           </tr>`).join('')}
@@ -1809,7 +1825,7 @@ function renderAddon() {
         </tr></thead>
         <tbody>
           ${a.addon_items.map(item => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
-            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${item.item || '—'}</td>
+            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${escapeHtml(item.item) || '—'}</td>
             <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(item.revenue)}</td>
             <td class="py-2 pr-4 text-right text-blue-400">${fmt(item.entitlements)}</td>
             <td class="py-2 text-right text-purple-400">${fmt(item.first_time)}</td>

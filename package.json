@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "QuestDataLens backend - Meta Quest developer dashboard scraper & analytics",
   "main": "dist/index.js",
+  "engines": {
+    "node": ">=20 <23"
+  },
   "scripts": {
     "dev": "ts-node-dev --respawn --exit-child --transpile-only -r tsconfig-paths/register src/index.ts",
     "build": "tsc",

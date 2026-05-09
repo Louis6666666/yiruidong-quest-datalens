@@ -68,6 +68,45 @@ export async function waitAfterInput(page: Page, label: string, ms = UI_OPERATIO
   await page.waitForTimeout(ms);
 }
 
+/**
+ * Scroll smoothly from top to bottom and back, in human-paced steps with
+ * brief pauses, so any deferred / lazy-loaded sections (long addon items
+ * tables, retention cohorts, etc.) get rendered before we try to scrape
+ * them. Particularly important for monthly date ranges where item lists
+ * are longer and Meta's UI virtualizes more aggressively.
+ *
+ * The default is intentionally cheap (a few seconds per call) — the goal
+ * is to nudge the page into rendering, not to simulate a sustained scroll
+ * survey.
+ */
+async function humanScrollSurvey(page: Page, label: string): Promise<void> {
+  const viewport = page.viewportSize() ?? { width: 1440, height: 900 };
+  const startStep = Math.floor(viewport.height * 0.6);
+  try {
+    let totalScrolled = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const beforeHeight = await page.evaluate(() => document.body.scrollHeight).catch(() => 0);
+      await page.evaluate(step => window.scrollBy(0, step), startStep).catch(() => undefined);
+      totalScrolled += startStep;
+      await sleep(450 + Math.floor(Math.random() * 300));  // human-paced pause between scroll ticks
+      const afterScrollY = await page.evaluate(() => window.scrollY).catch(() => 0);
+      const docHeight = await page.evaluate(() => document.body.scrollHeight).catch(() => 0);
+      // Stop when we've reached the bottom (scroll position no longer growing
+      // OR the doc didn't grow but we're past its end).
+      if (afterScrollY + viewport.height >= docHeight - 4) break;
+      // Defensive: if the page expanded a lot mid-scroll, allow a few more iters.
+      if (docHeight > beforeHeight) continue;
+    }
+    logger.debug(`[human] scroll-survey scrolled=${totalScrolled}px (${label})`);
+    await sleep(700);
+    // Jump back to top quickly — date picker etc lives there.
+    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
+    await sleep(SCROLL_SETTLE_MS);
+  } catch (err) {
+    logger.debug(`[human] scroll-survey skipped (${label}): ${err instanceof Error ? err.message : err}`);
+  }
+}
+
 async function humanScrollIntoView(page: Page, locator: Locator, label: string): Promise<void> {
   const viewport = page.viewportSize() ?? { width: 1440, height: 900 };
   const margin = Math.min(120, Math.floor(viewport.height * 0.15));
@@ -142,6 +181,10 @@ export async function openAnalyticsPanel(
   // Throw early if Meta has rate-limited us so the caller can back off cleanly.
   const limit = await detectRateLimit(page);
   if (limit) throw limit;
+
+  // Scroll-survey on first arrival so lazy-loaded sections render before
+  // the panel-scraper goes hunting for download buttons.
+  await humanScrollSurvey(page, `${product.id}/${panel} initial`);
 }
 
 export async function setAnalyticsDateRange(
@@ -206,6 +249,14 @@ export async function setAnalyticsDateRange(
   await waitForResponse;
   await page.waitForLoadState('networkidle').catch(() => undefined);
   await waitAfterInput(page, `date range update ${startDate}..${endDate}`, DATE_RANGE_SWITCH_WAIT_MS);
+
+  // After the new date range is committed, do a human-paced scroll to the
+  // bottom and back. Meta's analytics page lazy-loads several below-the-fold
+  // sections (long addon items lists, retention cohorts) — without this,
+  // the CSV download buttons for those sections may be unrendered when we
+  // try to click them, and we silently miss data. Especially impactful for
+  // monthly ranges where lists are longer.
+  await humanScrollSurvey(page, `${startDate}..${endDate}`);
 
   return true;
 }

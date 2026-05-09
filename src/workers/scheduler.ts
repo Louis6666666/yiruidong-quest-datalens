@@ -3,7 +3,7 @@ import * as path from 'path';
 import { logger } from '@config/logger';
 import { ScrapingWorker, getScrapingWorkerStatus } from './scrapingWorker';
 import { SchedulerConfigModel, type SchedulerConfig } from '@models/schedulerConfigModel';
-import { RateLimitError, withRateLimitRetry } from '@scraper/rateLimit';
+import { RateLimitError } from '@scraper/rateLimit';
 import { getCooldownState } from '@scraper/pacing';
 
 const BACKFILL_QUEUE_PATH = process.env.BACKFILL_QUEUE_PATH
@@ -72,12 +72,15 @@ export async function runWeeklyCollection(): Promise<{ status: string; detail?: 
   logger.info('[scheduler] Incremental collection started (latest complete week)');
 
   try {
-    // Wrap in retry: if Meta throttles mid-run, back off for 10–60min and try
-    // again rather than recording a fast failure and chaining to the next tick.
-    const results = await withRateLimitRetry(() => ScrapingWorker.run({}), {
-      onRetry: (attempt, delayMs) =>
-        logger.warn(`[scheduler] rate-limited, retry ${attempt} after ${Math.round(delayMs / 60_000)}m`),
-    });
+    // 2026-05-09: dropped the in-call retry. Previous version retried up to
+    // 3 times after a rate-limit hit, each retry re-engaging Meta's protection
+    // and extending the cooldown by another 30 min — observed 03:27 → 03:58
+    // → 04:28 cascade where the original 30-min limit became 90+ min because
+    // we kept knocking. Better to record a failure now; the next scheduled
+    // tick (24h later) will run after Meta has fully calmed down. The early
+    // cooldown gate above also prevents this code from even entering during
+    // an active cooldown.
+    const results = await ScrapingWorker.run({});
 
     const summary = results.map(r => ({
       productId: r.productId,

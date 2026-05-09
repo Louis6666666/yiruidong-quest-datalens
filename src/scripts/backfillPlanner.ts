@@ -26,15 +26,21 @@ export interface ProductFirstBatch {
  * failure mode the tick reconciler now guards against, but doesn't help us
  * avoid in the first place.
  *
- * 6 weeks per tick is a deliberate sweet spot:
- *   - one product × 5 panels × 6 weeks ≈ 30 scrape units, ~30–45 min wall time
- *   - fits comfortably under the 30-min cookie revalidation window with one
- *     mid-run check
- *   - keeps the per-tick failure blast radius small, so retrying is cheap
+ * Revised 2026-05-09 from 6 → 18:
+ *   - 6 was conservative because we used to have 10-min inter-tick sleeps and
+ *     MAX_TICKS_PER_RUN exits, so each tick was a chunky standalone "session".
+ *   - Now wrapper has zero inter-tick wait. A bigger tick that stays in the
+ *     same product/page much longer is more aligned with the principle of
+ *     "continuous human work, no burst-idle". 18 weeks ≈ ~90 min wall time
+ *     per tick at ~5 min/week, still well under the worker's 30-min auth
+ *     re-validation interval (which the in-tick logic handles).
+ *   - The reconciler now skips already-persisted weeks at row level via
+ *     panelHasData, so re-running after a partial failure is cheap regardless
+ *     of tick size.
  *
  * Override via env BACKFILL_MAX_WEEKS_PER_TICK if you really need to.
  */
-const DEFAULT_MAX_WEEKS_PER_TICK = 6;
+const DEFAULT_MAX_WEEKS_PER_TICK = 18;
 const MAX_WEEKS_PER_TICK = (() => {
   const env = process.env.BACKFILL_MAX_WEEKS_PER_TICK;
   if (!env) return DEFAULT_MAX_WEEKS_PER_TICK;

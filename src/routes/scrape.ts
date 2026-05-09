@@ -10,7 +10,7 @@ import type { PanelName } from '../types/panels';
 import type { FunnelAttribution } from '@scraper/analyticsCsvClient';
 import type { ProductDateRange } from '../scripts/backfillPlanner';
 import { addDays, formatDate, parseLocalDate } from '@scraper/analyticsCsvClient';
-import { RateLimitError, withRateLimitRetry } from '@scraper/rateLimit';
+import { RateLimitError } from '@scraper/rateLimit';
 import { getCooldownState, jitter } from '@scraper/pacing';
 import { requireAuth, requireRole } from '../middleware/auth';
 
@@ -282,21 +282,20 @@ router.post('/backfill', requireAuth, requireRole('operator'), async (req: Reque
       }
 
       try {
-        const results = await withRateLimitRetry(
-          () => ScrapingWorker.run({
-            panels,
-            productIds,
-            dateRange: { startDate: week.startDate, endDate: week.endDate },
-            funnelAttributions,
-            forceRecollect,
-            skipAuthCheck: true,
-          }),
-          {
-            onRetry: (attempt, delayMs) => {
-              logger.warn(`Backfill week ${week.label}: retry ${attempt} after ${Math.round(delayMs / 1000)}s`);
-            },
-          },
-        );
+        // 2026-05-09: dropped withRateLimitRetry. In-call retry while
+        // the cooldown is already engaged just keeps re-arming it (each
+        // failed attempt extends the 30 min). The cooldown gate at the
+        // top of ScrapingWorker.run plus the wrapper-level retry on the
+        // OUTSIDE (backfill-tick) handles recovery without compounding
+        // the rate-limit window.
+        const results = await ScrapingWorker.run({
+          panels,
+          productIds,
+          dateRange: { startDate: week.startDate, endDate: week.endDate },
+          funnelAttributions,
+          forceRecollect,
+          skipAuthCheck: true,
+        });
         allResults.push({ week: week.label, results });
       } catch (err) {
         if (err instanceof RateLimitError) {

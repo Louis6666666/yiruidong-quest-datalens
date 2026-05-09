@@ -25,21 +25,24 @@ CHAT_ID = '7687633849'
 ENV_PATH = Path('/Users/xutailang/.hermes/.env')
 CMD = ['npx', 'ts-node', '-r', 'tsconfig-paths/register', 'src/scripts/backfill-tick.ts']
 
-# ── Long-task safety knobs (postmortem 2026-04-29: > 180-min ticks had 0%
-# success rate; consecutive ticks with no break accumulate Meta session
-# pressure even when individual ticks pass). Defaults are calibrated to the
-# empirically-safe < 60-min-per-tick band combined with explicit decompression
-# between ticks. Override via env if a future run needs different pacing.
+# ── Long-task wrapper config (revised 2026-05-09).
 #
-#   MAX_TICKS_PER_RUN     — soft cap; wrapper exits cleanly after this many
-#                           successful ticks so Meta session fully decompresses
-#                           before the next wrapper invocation. Default 6 ticks
-#                           × default 6 weeks/tick = 36 weeks per run, ~4-5h.
-#   INTER_TICK_SLEEP_SEC  — wait after each successful tick before the next.
-#                           Tick-internal pacing is panel/product/week-scoped;
-#                           this is the inter-tick "human walked away" pause.
-MAX_TICKS_PER_RUN = int(os.environ.get('BACKFILL_MAX_TICKS_PER_RUN', '6'))
-INTER_TICK_SLEEP_SEC = int(os.environ.get('BACKFILL_INTER_TICK_SLEEP_SEC', '600'))
+# Earlier versions had INTER_TICK_SLEEP_SEC=600 and MAX_TICKS_PER_RUN=6.
+# That created a "burst-idle-burst-idle" pattern: 30 min of frantic Meta
+# clicks, 10 min of nothing, repeat. A real human doesn't sit perfectly
+# still for 10 minutes mid-session — they keep working at a steady pace.
+# The bursts also packed a single product's pages back-to-back, which is
+# what tripped Meta's per-product rate limit during the 2026-05-08 monthly
+# run.
+#
+# New defaults: zero inter-tick sleep, no MAX_TICKS_PER_RUN cap. The
+# tick-internal pacing (panel/product/week jittered second-level pauses)
+# already simulates human input timing. The cooldown gate inside
+# scrapingWorker handles real rate-limit hits.
+#
+# Both can still be overridden via env if a specific run needs throttling.
+MAX_TICKS_PER_RUN = int(os.environ.get('BACKFILL_MAX_TICKS_PER_RUN', '0'))   # 0 = unlimited
+INTER_TICK_SLEEP_SEC = int(os.environ.get('BACKFILL_INTER_TICK_SLEEP_SEC', '0'))  # 0 = no idle
 
 
 def load_env_token() -> str | None:

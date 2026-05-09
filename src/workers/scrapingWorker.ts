@@ -346,13 +346,17 @@ export const ScrapingWorker = {
     });
 
     const orderedRanges = [...dateRanges].sort((a, b) => a.startDate.localeCompare(b.startDate));
-    // panelHasData uses endDate as snapshot_date — that only works if the
-    // range is a Mon–Sun natural week. Fail loud if a caller hands us a
-    // partial week instead of silently skipping the resume check.
+    // panelHasData uses endDate as snapshot_date for the resume check. For
+    // weekly ranges (Mon–Sun) the endDate is a Sunday; for monthly ranges
+    // (1st–last) the endDate is the month-end (any day of week). Both work
+    // with the existing models because findByDate is keyed on (product_id,
+    // snapshot_date) without requiring a particular day-of-week. We just
+    // require some sane shape: a non-empty range with valid ISO dates.
     for (const r of orderedRanges) {
+      const start = new Date(`${r.startDate}T00:00:00`);
       const end = new Date(`${r.endDate}T00:00:00`);
-      if (end.getDay() !== 0) {
-        throw new Error(`runForProductDateRanges: endDate ${r.endDate} is not a Sunday (got dow=${end.getDay()})`);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+        throw new Error(`runForProductDateRanges: invalid range ${r.startDate}..${r.endDate}`);
       }
     }
     const panelResults: PanelScrapeResult[] = [];

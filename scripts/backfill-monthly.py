@@ -188,29 +188,44 @@ def main() -> int:
     today = date.today()
     last_month_end = last_complete_month_end(today)
 
-    work = []  # list of (product_id, name, ptype, year, month, start_date, end_date)
+    # Group missing months by product. Each product becomes ONE HTTP call to
+    # /scrape/run with productDateRanges=[{productId, dateRanges:[18 months]}].
+    # The worker then iterates panel-major × date-major within a single
+    # browser session — no reopening, no inter-batch idle. Per-product,
+    # already-persisted months get resume-skipped at row level inside the
+    # worker, so we always pass ALL months and the worker decides what to do.
+    plan_by_product = []
     for p in products:
         earliest = product_earliest_month(db, p['id'])
         if not earliest:
             print(f'skip {p["name"]}: no weekly snapshots in DB')
             continue
-        for y, m in enumerate_months(earliest, last_month_end):
+        ranges = []
+        all_months = list(enumerate_months(earliest, last_month_end))
+        missing_months = []
+        for y, m in all_months:
             ms, me = month_bounds(y, m)
             period_days = (me - ms).days + 1
             snapshot_iso = me.isoformat()
             already = has_monthly_row(db, p['id'], p['product_type'], snapshot_iso, period_days)
-            if already and not args.force:
-                continue
-            work.append((p['id'], p['name'], p['product_type'], y, m, ms.isoformat(), me.isoformat(), period_days))
+            if not already or args.force:
+                missing_months.append((y, m, ms.isoformat(), me.isoformat()))
+                ranges.append({'startDate': ms.isoformat(), 'endDate': me.isoformat(),
+                               'label': f'{y}-{m:02d}'})
+        if ranges:
+            plan_by_product.append({
+                'pid': p['id'], 'name': p['name'], 'ptype': p['product_type'],
+                'ranges': ranges, 'missing_months': missing_months,
+            })
 
-    print(f'plan: {len(work)} (product × month) tuples to scrape')
-    by_prod = {}
-    for w in work:
-        by_prod[w[1]] = by_prod.get(w[1], 0) + 1
-    for name, cnt in by_prod.items():
-        print(f'  {name:<22} {cnt} months')
+    total_months = sum(len(p['ranges']) for p in plan_by_product)
+    print(f'plan: {len(plan_by_product)} products, {total_months} (product × month) total')
+    for p in plan_by_product:
+        first_label = p['missing_months'][0]
+        last_label = p['missing_months'][-1]
+        print(f'  {p["name"]:<22} {len(p["ranges"]):>2} months ({first_label[0]}-{first_label[1]:02d} .. {last_label[0]}-{last_label[1]:02d})')
 
-    if args.dry_run or not work:
+    if args.dry_run or not plan_by_product:
         return 0
 
     LOG_PATH.parent.mkdir(exist_ok=True)
@@ -221,7 +236,7 @@ def main() -> int:
         print(line, flush=True)
         log.write(line + '\n')
 
-    emit(f'monthly backfill start: {len(work)} batches; log={LOG_PATH.name}')
+    emit(f'monthly backfill start: {len(plan_by_product)} products / {total_months} months; log={LOG_PATH.name}')
 
     email, password = load_creds()
     cookie = login(email, password)
@@ -229,49 +244,45 @@ def main() -> int:
 
     ok = 0
     fail = 0
-    for i, (pid, name, ptype, y, m, sd, ed, period_days) in enumerate(work, start=1):
-        label = f'{name:<22} {y}-{m:02d} ({sd}..{ed}, {period_days}d)'
+    for i, p in enumerate(plan_by_product, start=1):
+        label = f'{p["name"]:<22} ({len(p["ranges"])} months in 1 session)'
         start = time.time()
         body = {
-            'productIds': [pid],
-            'dateRange': {'startDate': sd, 'endDate': ed},
+            'productIds': [p['pid']],
+            'productDateRanges': [{'productId': p['pid'], 'dateRanges': p['ranges']}],
         }
-        code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie)
+        code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie, timeout=4 * 3600)
         dur = round(time.time() - start, 1)
         if code == 401:
-            # Session may have expired during a long run — relogin and retry once.
-            emit(f'  [{i}/{len(work)}] {label} → 401, re-login')
+            emit(f'  [{i}/{len(plan_by_product)}] {label} → 401, re-login')
             cookie = login(email, password)
-            code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie)
+            code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie, timeout=4 * 3600)
             dur = round(time.time() - start, 1)
-        # Cooldown handling: when a previous panel-week tripped Meta's rate
-        # limit, the cooldown gate refuses every subsequent /scrape/run with
-        # 429 + cooldown.remainingMs until it expires (default 30 min). The
-        # original implementation flew past 10 batches in 0s each, all
-        # FAILED. Now: sleep the reported remaining + 30s buffer, then retry
-        # the same batch. If the retry ALSO 429s (rare — a fresh rate limit
-        # was hit immediately), give up on this batch and let the next one
-        # try; another rerun of the script will pick it up on idempotency.
+        # 429 cooldown — wait it out (Meta says shut up), then retry the
+        # whole product. The worker's resume check skips months already
+        # persisted before the 429, so the retry only redoes what failed.
         if code == 429 and isinstance(resp.get('cooldown'), dict):
             remaining_ms = resp['cooldown'].get('remainingMs', 0) or 0
             sleep_secs = max(60, int(remaining_ms / 1000) + 30)
-            emit(f'  [{i}/{len(work)}] {label} → 429 cooldown ({remaining_ms}ms), sleeping {sleep_secs}s then retry')
+            emit(f'  [{i}/{len(plan_by_product)}] {label} → 429 cooldown ({remaining_ms}ms), sleeping {sleep_secs}s then retry')
             time.sleep(sleep_secs)
             start = time.time()
-            code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie)
+            code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie, timeout=4 * 3600)
             dur = round(time.time() - start, 1)
-        if code == 200 and resp.get('ok') and resp.get('data') and resp['data'][0].get('status') == 'success':
-            run = resp['data'][0]
-            emit(f'  [{i}/{len(work)}] {label} → OK ({run.get("panelsOk")}/{run.get("panelsTotal")} panels, {dur}s)')
-            ok += 1
-        elif code == 200 and resp.get('ok') and resp.get('data') and resp['data'][0].get('status') == 'partial':
-            run = resp['data'][0]
-            emit(f'  [{i}/{len(work)}] {label} → PARTIAL ({run.get("panelsOk")}/{run.get("panelsTotal")} panels, {dur}s)')
-            ok += 1
+        if code == 200 and resp.get('ok') and resp.get('data'):
+            run = resp['data'][0] if resp['data'] else {}
+            status = run.get('status', '?')
+            panels_ok = run.get('panelsOk', '?')
+            panels_total = run.get('panelsTotal', '?')
+            emit(f'  [{i}/{len(plan_by_product)}] {label} → {status.upper()} ({panels_ok}/{panels_total} panel-runs, {dur}s = {round(dur/60,1)}min)')
+            if status in ('success', 'partial'):
+                ok += 1
+            else:
+                fail += 1
         else:
-            emit(f'  [{i}/{len(work)}] {label} → FAILED http={code} ({dur}s) resp={resp}')
+            emit(f'  [{i}/{len(plan_by_product)}] {label} → FAILED http={code} ({dur}s) resp={str(resp)[:300]}')
             fail += 1
-    emit(f'monthly backfill done: {ok}/{len(work)} OK, {fail} failed')
+    emit(f'monthly backfill done: {ok}/{len(plan_by_product)} products OK, {fail} failed')
     log.close()
     return 0 if fail == 0 else 1
 

@@ -82,7 +82,13 @@ export async function captureDashboardPanel(
   try {
     await navigateToFirstReachablePanelUrl(page, attemptedUrls);
     await page.waitForLoadState('networkidle').catch(() => undefined);
-    await page.waitForTimeout(3000);
+    // Jittered post-load settle: dashboard JSON capture relies on Meta's
+    // graphql / panel-data XHRs landing after networkidle. Used to be a
+    // flat 3000ms wait — replace with 2200-3300ms range so the timing
+    // doesn't fingerprint as a bot. ≥1s floor is safe (this is between a
+    // page.goto and a state-read, no input op in between).
+    const settleMs = 2200 + Math.floor(Math.random() * 1100);
+    await page.waitForTimeout(settleMs);
   } finally {
     page.off('response', onResponse);
   }
@@ -141,6 +147,17 @@ function buildPanelUrls(product: Product, panel: PanelName): string[] {
 }
 
 async function navigateToFirstReachablePanelUrl(page: Page, urls: string[]): Promise<void> {
+  // If we're already on the panel URL, skip the goto entirely. Otherwise the
+  // fallback path destroys the current page state and forces the next
+  // openAnalyticsPanel into goto-mode (instead of in-page date switch),
+  // doubling traffic. Today's incident: PD funnel hit fallback after each
+  // failed scrape, breaking the SPA state, all subsequent months went
+  // through goto which contributed to Meta tipping over.
+  const current = page.url();
+  if (urls.some(u => current.startsWith(u.split('?')[0]))) {
+    return;
+  }
+
   let lastError: unknown;
 
   for (const url of urls) {

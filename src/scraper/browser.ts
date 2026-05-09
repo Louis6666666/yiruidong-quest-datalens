@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { env } from '@config/env';
 import { logger } from '@config/logger';
+import { installHttpRateLimitListener } from './rateLimit';
 
 // Browser is shared (cheap to reuse). Contexts are per-scrape and isolated —
 // closing one no longer affects an in-flight sibling scrape.
@@ -41,6 +42,14 @@ export async function getBrowserContext(cookies?: object[]): Promise<BrowserCont
     await context.addCookies(cookies as any);
     logger.debug(`Loaded ${cookies.length} cookies into context`);
   }
+
+  // Watch every response for HTTP 429/503 from Meta — engages global cooldown
+  // immediately even when the scraper code is mid-loop. Without this, today's
+  // pattern was: Meta returns 429 on graphql, our DOM-text detection misses
+  // it (no rate-limit phrase on page), and we burn ~60s clicking dead
+  // download buttons before moving on. Cooldown now fires at status-code
+  // layer.
+  installHttpRateLimitListener(context);
 
   return context;
 }

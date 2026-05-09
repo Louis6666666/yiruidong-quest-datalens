@@ -6,6 +6,8 @@
  * in one day, ~30s apart). All timings here are jittered ranges, not constants.
  */
 
+import fs from 'fs';
+import path from 'path';
 import { logger } from '@config/logger';
 import { RateLimitError } from './rateLimit';
 
@@ -18,6 +20,21 @@ const RANGES: Record<PauseKind, [number, number]> = {
   cooldown: [30 * 60_000, 30 * 60_000], // fixed 30m after rate limit
 };
 
+const COOLDOWN_HISTORY_PATH = path.join(__dirname, '..', '..', 'data', 'cooldown_history.json');
+const COOLDOWN_HISTORY_MAX_ENTRIES = 50;
+const PROTECTED_RECOVERY_WINDOW_MS = 6 * 60 * 60_000; // 6h
+const PROTECTED_RECOVERY_THRESHOLD = 2;
+const PROTECTED_RECOVERY_PENALTY_MS = 30 * 60_000;
+
+interface CooldownEvent {
+  /** Wall-clock millis when cooldown was engaged. */
+  at: number;
+  /** Configured cooldown duration in ms (so we know it didn't just last 1ms). */
+  durationMs: number;
+  /** Free-form reason (Meta rate-limit string, panel name, etc). */
+  reason?: string;
+}
+
 export function jitter(min: number, max: number): number {
   return Math.floor(min + Math.random() * Math.max(0, max - min));
 }
@@ -27,14 +44,65 @@ export function pauseDuration(kind: PauseKind): number {
   return jitter(min, max);
 }
 
+// ── Density-aware pacing ───────────────────────────────────────────────────
+//
+// Today's incident showed that Meta's rate limiter can engage even when each
+// individual click is paced ≥1s — what tipped them off was the SUM of
+// requests in a short window (page.goto + click + download events stacking
+// up across products). The cure is making humanPause aware of recent
+// "Meta-facing actions" and stretching itself when density is high.
+
+/** Action types that translate into a Meta-facing HTTP request. */
+export type MetaActionKind = 'goto' | 'click' | 'download';
+
+const recentActions: { at: number; kind: MetaActionKind }[] = [];
+const DENSITY_WINDOW_MS = 5 * 60_000; // 5min sliding window
+
+/** Record one Meta-facing action. Call from page.goto / .click() wrappers. */
+export function recordMetaAction(kind: MetaActionKind): void {
+  const now = Date.now();
+  recentActions.push({ at: now, kind });
+  // Drop entries outside the window so memory stays bounded.
+  const cutoff = now - DENSITY_WINDOW_MS;
+  while (recentActions.length && recentActions[0].at < cutoff) {
+    recentActions.shift();
+  }
+}
+
+/** How many Meta-facing actions in the last `windowMs` (default 5min). */
+export function countRecentActions(windowMs = DENSITY_WINDOW_MS): number {
+  const cutoff = Date.now() - windowMs;
+  return recentActions.filter(a => a.at >= cutoff).length;
+}
+
+/**
+ * Density multiplier: stretches humanPause durations when traffic has been
+ * dense in the last 5 minutes. Tuned so a normal pace (≤30 actions / 5min)
+ * has no effect, while a hot pace (≥120 actions / 5min) doubles the pause.
+ */
+function densityMultiplier(): number {
+  const count = countRecentActions();
+  // 30 → 1.0×   60 → 1.3×   90 → 1.6×   120 → 2.0×   180 → 3.0×
+  if (count <= 30) return 1.0;
+  return 1.0 + (count - 30) / 45;
+}
+
 /**
  * Sleep with a jittered delay appropriate for `kind`. Logs the wait so operators
  * can see in the journal that the worker is intentionally idle, not stuck.
+ *
+ * If recent traffic has been dense (many goto/click events in last 5min) the
+ * pause auto-stretches by up to 3× to give Meta breathing room — that's the
+ * one place we can voluntarily back off without changing the per-input
+ * physical-limit constraint.
  */
 export async function humanPause(kind: PauseKind, label?: string): Promise<void> {
-  const ms = pauseDuration(kind);
+  const baseMs = pauseDuration(kind);
+  const mult = densityMultiplier();
+  const ms = Math.round(baseMs * mult);
   const tag = label ? ` (${label})` : '';
-  logger.info(`[pacing] ${kind} pause ${Math.round(ms / 1000)}s${tag}`);
+  const densityNote = mult > 1.05 ? ` [density×${mult.toFixed(1)}, ${countRecentActions()} actions/5min]` : '';
+  logger.info(`[pacing] ${kind} pause ${Math.round(ms / 1000)}s${tag}${densityNote}`);
   await new Promise(resolve => setTimeout(resolve, ms));
 }
 
@@ -53,7 +121,66 @@ export function setCooldown(ms = pauseDuration('cooldown'), reason?: string): vo
     cooldownUntil = until;
     cooldownReason = reason;
     logger.warn(`[pacing] cooldown engaged for ${Math.round(ms / 60_000)}m — ${reason ?? 'rate limit'}`);
+    appendCooldownEvent({ at: Date.now(), durationMs: ms, reason });
   }
+}
+
+function appendCooldownEvent(event: CooldownEvent): void {
+  try {
+    const events = readCooldownHistory();
+    events.push(event);
+    // Keep only the most recent N to bound file size.
+    const trimmed = events.slice(-COOLDOWN_HISTORY_MAX_ENTRIES);
+    fs.mkdirSync(path.dirname(COOLDOWN_HISTORY_PATH), { recursive: true });
+    fs.writeFileSync(COOLDOWN_HISTORY_PATH, JSON.stringify(trimmed, null, 2));
+  } catch (err) {
+    logger.warn(`[pacing] failed to persist cooldown history: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+function readCooldownHistory(): CooldownEvent[] {
+  try {
+    if (!fs.existsSync(COOLDOWN_HISTORY_PATH)) return [];
+    const raw = fs.readFileSync(COOLDOWN_HISTORY_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * How many cooldown events fired in the last `windowMs` window.
+ * Reads from the persistent history so it survives server restarts —
+ * critical because today's incident showed kill-restart cycles charging
+ * straight back into Meta after their 30m cooldown expired locally.
+ */
+export function countRecentCooldowns(windowMs: number = PROTECTED_RECOVERY_WINDOW_MS): number {
+  const cutoff = Date.now() - windowMs;
+  return readCooldownHistory().filter(e => e.at >= cutoff).length;
+}
+
+/**
+ * If we triggered ≥ N cooldowns in the recent window, Meta is treating us
+ * as suspicious; bare local-cooldown expiry is not enough — extend by an
+ * additional penalty so we let the platform-side counters fully decay.
+ *
+ * Call at scrape entry points (worker.run, scheduler tick, /trigger,
+ * /scrape/run, /scrape/backfill). Either no-op (clean recent history) or
+ * raises a fresh RateLimitError so the caller bails cleanly without
+ * starting a new browser session.
+ */
+export function assertNotInProtectedRecovery(): void {
+  const recent = countRecentCooldowns();
+  if (recent < PROTECTED_RECOVERY_THRESHOLD) return;
+  // Already cooling down? Let assertNotCoolingDown handle the error message.
+  if (getCooldownState().active) return;
+  // Engage an automatic extra cooldown so all entry points stay silent.
+  setCooldown(PROTECTED_RECOVERY_PENALTY_MS, `protected recovery: ${recent} cooldowns in last 6h`);
+  throw new RateLimitError(
+    `Protected recovery: ${recent} cooldowns in last 6h, extending cooldown by ${PROTECTED_RECOVERY_PENALTY_MS / 60_000}m`,
+    PROTECTED_RECOVERY_PENALTY_MS,
+  );
 }
 
 export function clearCooldown(): void {

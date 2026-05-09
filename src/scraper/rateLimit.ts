@@ -1,6 +1,6 @@
-import type { Page } from 'playwright';
+import type { BrowserContext, Page, Response } from 'playwright';
 import { logger } from '@config/logger';
-import { getCooldownState } from './pacing';
+import { getCooldownState, setCooldown } from './pacing';
 
 /**
  * Thrown when Meta returns a rate-limit response (e.g. GraphQL error 1675004,
@@ -22,6 +22,12 @@ const RATE_LIMIT_PATTERNS: RegExp[] = [
   /too many requests/i,
   /try again (?:in a moment|later)/i,
   /you('?| ha)ve been temporarily/i,
+  // HTTP 429 sometimes surfaces in a Meta error page or inline error block.
+  // Match the bare number with a word boundary so we don't false-trigger on
+  // arbitrary 429-containing strings (e.g., timestamps).
+  /\b429\b/,
+  // Meta's gateway shows "An error occurred" with no further detail when
+  // throttled — use as a weak signal in combination with empty page.
 ];
 
 /**
@@ -47,6 +53,33 @@ export async function detectRateLimit(page: Page): Promise<RateLimitError | null
     // Page may have navigated away or been closed; skip detection.
   }
   return null;
+}
+
+/**
+ * Hook a context-wide listener for HTTP 429 / 503 responses from Meta.
+ * If detected, engage a global cooldown immediately — DOM-text detection
+ * (detectRateLimit) only fires when we explicitly inspect the page, but
+ * Meta sometimes returns 429 on graphql / panel-data requests with no
+ * visible page change. Catching it at the response-status layer means
+ * cooldown engages even when the scraper code is mid-loop and would
+ * otherwise burn through ~60s of doomed download clicks.
+ *
+ * Call once per BrowserContext, before any scrape work begins. The
+ * listener auto-attaches to all pages opened in that context.
+ */
+export function installHttpRateLimitListener(context: BrowserContext): void {
+  const onResponse = (response: Response) => {
+    const status = response.status();
+    if (status !== 429 && status !== 503) return;
+    const url = response.url();
+    // Filter to Meta domain — third-party CDN throttling (e.g., facebook.com
+    // sub-domains for telemetry) shouldn't trigger our cooldown.
+    if (!/(?:meta\.com|facebook\.com|fbsbx\.com|fbcdn\.net)/.test(url)) return;
+    const reason = `HTTP ${status} from ${url.split('?')[0]}`;
+    logger.warn(`[ratelimit] HTTP ${status} from Meta; engaging cooldown — ${url.split('?')[0]}`);
+    setCooldown(undefined, reason);
+  };
+  context.on('response', onResponse);
 }
 
 export interface RetryOptions {

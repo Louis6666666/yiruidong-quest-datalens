@@ -3,7 +3,8 @@ import path from 'path';
 import type { Locator, Page } from 'playwright';
 import { env } from '@config/env';
 import { logger } from '@config/logger';
-import { detectRateLimit } from './rateLimit';
+import { detectRateLimit, RateLimitError } from './rateLimit';
+import { recordMetaAction } from './pacing';
 import type { Product } from '../types/panels';
 
 export interface CsvDownload {
@@ -48,24 +49,53 @@ export type FunnelAttribution = 'last-touch surface' | 'event surface';
 
 export type PanelPath = 'overview' | 'funnel' | 'revenue' | 'add-on-content' | 'user-engagement';
 
-export const PAGE_SWITCH_WAIT_MS = 10_000;
-// 1.5s is enough for Meta's chart re-renders after a tab/combobox click.
-// Engagement triggers ~24 setComboboxByText calls × 2 waits each per week,
-// so every 1s shaved here saves ~50s per week. If we start seeing dropped
-// downloads or stale KPI reads, raise this back toward 3s.
-export const UI_OPERATION_WAIT_MS = 1_500;
-export const DATE_RANGE_SWITCH_WAIT_MS = 5_000;
+// All pauses are jittered ranges classified by whether they sit between two
+// simulated user inputs (.click / keyboard / mouse.wheel) or between non-input
+// ops (JS scrolls, animation settles, signal-arrival waits).
+//
+// Principle (audit 2026-05-09): between two simulated inputs the gap must be
+// ≥1s; non-input gaps are free to be sub-1s. Fixed-duration waits were the
+// dominant robotic signature in the pre-refactor code.
+
+/** Gap between two simulated user inputs. */
+const INPUT_GAP_MS_RANGE: [number, number] = [1_000, 1_700];
+/** Internal settle for non-input ops (JS scroll, animation, state read). */
+const SETTLE_MS_RANGE: [number, number] = [150, 400];
+/** Single tick within a continuous JS scroll-survey gesture. */
+const SCROLL_TICK_MS_RANGE: [number, number] = [450, 750];
+/** Cap on waiting for a graphql/networkidle signal that may never fire. */
+const SIGNAL_WAIT_CAP_MS = 5_000;
 const SCROLL_STEP_PX = 420;
-const SCROLL_STEP_DELAY_MS = 250;
-const SCROLL_SETTLE_MS = 1_000;
+
+function jitter(range: [number, number]): number {
+  const [min, max] = range;
+  return min + Math.floor(Math.random() * Math.max(0, max - min));
+}
 
 async function sleep(ms: number): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, ms));
 }
 
-export async function waitAfterInput(page: Page, label: string, ms = UI_OPERATION_WAIT_MS): Promise<void> {
-  logger.debug(`[human] wait ${Math.round(ms / 1000)}s after ${label}`);
+/**
+ * Pause to enforce ≥1s gap before the next simulated input. Call after a
+ * .click() / mouse.wheel / keyboard.* op, or before a critical click that
+ * follows non-input ops. Always jittered — fixed gaps are a bot signature.
+ */
+export async function waitAfterInput(
+  page: Page,
+  label: string,
+  range: [number, number] = INPUT_GAP_MS_RANGE,
+): Promise<void> {
+  const ms = jitter(range);
+  logger.debug(`[human] input-gap ${ms}ms (${label})`);
   await page.waitForTimeout(ms);
+}
+
+/** Pause for non-input ops (JS scroll, animation, state-read). Sub-1s OK. */
+async function settle(label: string, range: [number, number] = SETTLE_MS_RANGE): Promise<void> {
+  const ms = jitter(range);
+  logger.debug(`[human] settle ${ms}ms (${label})`);
+  await sleep(ms);
 }
 
 /**
@@ -82,13 +112,39 @@ export async function waitAfterInput(page: Page, label: string, ms = UI_OPERATIO
 async function humanScrollSurvey(page: Page, label: string): Promise<void> {
   const viewport = page.viewportSize() ?? { width: 1440, height: 900 };
   const startStep = Math.floor(viewport.height * 0.6);
+
+  // Event-driven render readiness: networkidle fires before Meta's analytics
+  // chart sections finish their second-wave async render (chart-data XHRs
+  // arrive AFTER the initial networkidle window, repaint the chart, then
+  // populate Download CSV buttons). Wait for at least one Download CSV
+  // button to appear — that's the strongest "chart actually rendered" signal
+  // we have. Also accept "page grew tall enough to scroll" as a backup
+  // (some panels like overview have no Download CSV buttons but do grow
+  // in height as their content populates). Cap at 12s — observed regression
+  // 2026-05-09: with a 5s cap (or no wait at all) the funnel page on goto
+  // was still ~viewport-height when scroll-survey ran, lazy-loaded sections
+  // never triggered → all download clicks 30s-timed-out. The original
+  // pre-refactor code happened to wait a fixed 10s here which masked the
+  // race; this is the principled fix.
+  await page.waitForFunction(
+    minHeight => {
+      const grew = document.body.scrollHeight > minHeight;
+      const hasDownloadButton = document.querySelector('[role="button"]') !== null
+        && Array.from(document.querySelectorAll('[role="button"]'))
+             .some(el => (el.textContent ?? '').includes('Download CSV'));
+      return grew || hasDownloadButton;
+    },
+    viewport.height + 200,
+    { timeout: 12_000 },
+  ).catch(() => undefined);
+
   try {
     let totalScrolled = 0;
     for (let i = 0; i < 12; i += 1) {
       const beforeHeight = await page.evaluate(() => document.body.scrollHeight).catch(() => 0);
       await page.evaluate(step => window.scrollBy(0, step), startStep).catch(() => undefined);
       totalScrolled += startStep;
-      await sleep(450 + Math.floor(Math.random() * 300));  // human-paced pause between scroll ticks
+      await settle('scroll-survey tick', SCROLL_TICK_MS_RANGE);
       const afterScrollY = await page.evaluate(() => window.scrollY).catch(() => 0);
       const docHeight = await page.evaluate(() => document.body.scrollHeight).catch(() => 0);
       // Stop when we've reached the bottom (scroll position no longer growing
@@ -98,10 +154,10 @@ async function humanScrollSurvey(page: Page, label: string): Promise<void> {
       if (docHeight > beforeHeight) continue;
     }
     logger.debug(`[human] scroll-survey scrolled=${totalScrolled}px (${label})`);
-    await sleep(700);
+    await settle('scroll-survey before-top');
     // Jump back to top quickly — date picker etc lives there.
     await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
-    await sleep(SCROLL_SETTLE_MS);
+    await settle('scroll-survey after-top');
   } catch (err) {
     logger.debug(`[human] scroll-survey skipped (${label}): ${err instanceof Error ? err.message : err}`);
   }
@@ -118,7 +174,8 @@ async function humanScrollIntoView(page: Page, locator: Locator, label: string):
     const visibleTop = box.y >= margin;
     const visibleBottom = box.y + Math.min(box.height, 40) <= viewport.height - margin;
     if (visibleTop && visibleBottom) {
-      await sleep(SCROLL_SETTLE_MS);
+      // Already in view — caller will likely click next, so enforce input-gap.
+      await waitAfterInput(page, `scroll-into-view ${label} (already visible)`);
       return;
     }
 
@@ -127,13 +184,17 @@ async function humanScrollIntoView(page: Page, locator: Locator, label: string):
     const delta = Math.max(-SCROLL_STEP_PX, Math.min(SCROLL_STEP_PX, rawDelta));
     if (Math.abs(delta) < 20) break;
 
-    logger.debug(`[human] smooth scroll ${Math.round(delta)}px toward ${label}`);
-    await page.mouse.wheel(0, delta);
-    await sleep(SCROLL_STEP_DELAY_MS);
+    logger.debug(`[human] scroll ${Math.round(delta)}px toward ${label}`);
+    // JS scrollBy is not a synthesized input event — pace with settle, not input-gap.
+    // (Pre-refactor used page.mouse.wheel + 250ms gap, which read as 30 wheel inputs
+    // at sub-1s intervals — clear bot signature.)
+    await page.evaluate(d => window.scrollBy(0, d), delta).catch(() => undefined);
+    await settle(`scroll step toward ${label}`);
   }
 
   await locator.scrollIntoViewIfNeeded().catch(() => undefined);
-  await sleep(SCROLL_SETTLE_MS);
+  // Final wait before caller's click — input-gap.
+  await waitAfterInput(page, `scroll-into-view ${label} (final)`);
 }
 
 export async function openAnalyticsPanel(
@@ -174,13 +235,38 @@ export async function openAnalyticsPanel(
   const url = getAnalyticsPanelUrl(product.id, panel, dateRange);
   const started = Date.now();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: env.SCRAPER_TIMEOUT_MS });
-  await page.waitForLoadState('networkidle').catch(() => undefined);
-  await waitAfterInput(page, `page/date range load: ${panel}`, PAGE_SWITCH_WAIT_MS);
+  recordMetaAction('goto');
+  let networkidleFailed = false;
+  await page.waitForLoadState('networkidle').catch((err) => {
+    networkidleFailed = true;
+    logger.warn(`[analytics] networkidle did not fire after goto ${product.id}/${panel} ${range.startDate}..${range.endDate}: ${err instanceof Error ? err.message : err}`);
+  });
+  // No fixed input-gap here: page.goto/networkidle are non-input ops, and the
+  // humanScrollSurvey below provides plenty of natural spacing before the next
+  // .click() the panel scraper will issue.
   logger.info(`[analytics] page URL load complete for ${product.id}/${panel}: ${range.startDate}..${range.endDate} in ${Date.now() - started}ms`);
 
   // Throw early if Meta has rate-limited us so the caller can back off cleanly.
+  // networkidle failing is itself a strong rate-limit signal — Meta either
+  // never finished serving the page or kept retrying blocked requests. In
+  // that case scan the DOM aggressively (and treat empty body as suspicious).
   const limit = await detectRateLimit(page);
   if (limit) throw limit;
+  if (networkidleFailed) {
+    // Sometimes the page text is brief enough that no rate-limit phrase
+    // matches. If networkidle never fired AND the page is shorter than a
+    // viewport, that's almost certainly Meta either throttling us or
+    // serving a blank error page. Engage cooldown so we don't burn through
+    // the rest of the run on dead requests.
+    const docHeight = await page.evaluate(() => document.body?.scrollHeight ?? 0).catch(() => 0);
+    const vp = page.viewportSize() ?? { width: 1440, height: 900 };
+    if (docHeight > 0 && docHeight < vp.height + 100) {
+      logger.warn(`[analytics] networkidle failed AND page is short (${docHeight}px ≤ viewport+100); treating as rate limit`);
+      throw new RateLimitError(
+        `Suspected rate limit: networkidle did not fire and page is empty (${docHeight}px)`,
+      );
+    }
+  }
 
   // Scroll-survey on first arrival so lazy-loaded sections render before
   // the panel-scraper goes hunting for download buttons.
@@ -202,7 +288,7 @@ export async function setAnalyticsDateRange(
   // panel downloads may leave the page scrolled near the bottom; scroll back
   // before locating so off-viewport controls are still considered/clickable.
   await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
-  await sleep(SCROLL_SETTLE_MS);
+  await settle('pre-date-picker scroll-to-top');
 
   const dateRangeButton = await findAnalyticsDateRangeButton(page, start, end);
 
@@ -244,11 +330,18 @@ export async function setAnalyticsDateRange(
   const waitForResponse = page.waitForResponse(
     response => response.url().includes('graphql') || response.url().includes('analytics'),
     { timeout: env.SCRAPER_TIMEOUT_MS },
-  ).catch(() => undefined);
+  ).catch((err) => {
+    logger.warn(`[analytics] graphql/analytics response did not arrive after date apply ${startDate}..${endDate}: ${err instanceof Error ? err.message : err}`);
+    return undefined;
+  });
   await updateButton.click({ timeout: 10_000 });
+  recordMetaAction('click');
   await waitForResponse;
-  await page.waitForLoadState('networkidle').catch(() => undefined);
-  await waitAfterInput(page, `date range update ${startDate}..${endDate}`, DATE_RANGE_SWITCH_WAIT_MS);
+  await page.waitForLoadState('networkidle').catch((err) => {
+    logger.warn(`[analytics] networkidle did not fire after date apply ${startDate}..${endDate}: ${err instanceof Error ? err.message : err}`);
+  });
+  // No fixed input-gap here: graphql + networkidle are non-input ops, and
+  // humanScrollSurvey below provides natural spacing before the next click.
 
   // After the new date range is committed, do a human-paced scroll to the
   // bottom and back. Meta's analytics page lazy-loads several below-the-fold
@@ -330,7 +423,23 @@ export async function downloadFunnelCsvs(
   const sd = range.snapshotDate;
 
   await openAnalyticsPanel(page, product, 'funnel', options.dateRange);
-  await setFunnelAttribution(page, attribution);
+  logger.info(`[funnel] entering setFunnelAttribution for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
+  const chartRefreshed = await setFunnelAttribution(page, attribution);
+  logger.info(`[funnel] setFunnelAttribution returned chartRefreshed=${chartRefreshed} for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
+
+  // Quick-fail: if graphql didn't fire after attribution switch, the chart
+  // hasn't repopulated. Download CSV buttons may still exist on the page but
+  // clicking them either downloads stale CSVs from the previous attribution
+  // (worse than nothing — would persist wrong data) or stays unresponsive
+  // and 30s-waits per button. Either way, no useful download is happening
+  // for this (date, attribution) tuple — return empty so the caller marks
+  // this scrape as failed and moves on. Saves ~60s/month on doomed scrapes
+  // (HS/PD funnel pre-cutoff, 2025-11 transitional).
+  if (!chartRefreshed) {
+    logger.warn(`[funnel] skipping download phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution} — chart did not refresh (no graphql response)`);
+    return { downloads, kpis };
+  }
+  logger.info(`[funnel] starting CSV download phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
 
   // Funnel conversion CSVs (app_funnel_steps / reach_to_conversion) are redundant —
   // surface_totals "All" row contains the same data plus wishlist column.
@@ -571,10 +680,20 @@ export async function downloadEngagementCsvs(
   return { downloads, kpis };
 }
 
+/**
+ * @returns true if a graphql response arrived (chart data refreshed for the
+ *          new attribution); false if the 5s race timed out without one.
+ *          Caller can use this signal to skip the download phase early —
+ *          if no graphql arrived, the chart hasn't been repopulated for this
+ *          (date, attribution) tuple and download buttons will return empty
+ *          files (or trigger 30s waitForEvent timeouts). Saves ~60s/month
+ *          on data-less months (e.g., HS/PD funnel pre-cutoff months,
+ *          transitional 2025-11 funnel for any product).
+ */
 export async function setFunnelAttribution(
   page: Page,
   attribution: FunnelAttribution,
-): Promise<void> {
+): Promise<boolean> {
   const label = attribution === 'event surface' ? 'Event surface' : 'Last-touch surface';
 
   // Bug fixed 2026-04-30: this used to only call setComboboxByText, which
@@ -585,10 +704,13 @@ export async function setFunnelAttribution(
   // Mirror the date-range switch's settle pattern: arm a graphql listener
   // BEFORE the combobox change, await it (capped) after the click, then
   // wait for networkidle + a generous post-toggle pause.
+  let graphqlArrived = false;
   const waitForGql = page.waitForResponse(
     response => response.url().includes('graphql'),
     { timeout: env.SCRAPER_TIMEOUT_MS },
-  ).catch(() => undefined);
+  ).then(() => { graphqlArrived = true; }).catch((err) => {
+    logger.warn(`[analytics] graphql response did not arrive after attribution → ${label}: ${err instanceof Error ? err.message : err}`);
+  });
 
   await setComboboxByText(page, /Last-touch surface|Event surface|Attribution/i, label);
 
@@ -597,10 +719,14 @@ export async function setFunnelAttribution(
   // full SCRAPER_TIMEOUT.
   await Promise.race([
     waitForGql,
-    new Promise<void>(resolve => setTimeout(resolve, DATE_RANGE_SWITCH_WAIT_MS)),
+    new Promise<void>(resolve => setTimeout(resolve, SIGNAL_WAIT_CAP_MS)),
   ]);
-  await page.waitForLoadState('networkidle').catch(() => undefined);
-  await waitAfterInput(page, `attribution → ${label}`, DATE_RANGE_SWITCH_WAIT_MS);
+  await page.waitForLoadState('networkidle').catch((err) => {
+    logger.warn(`[analytics] networkidle did not fire after attribution → ${label}: ${err instanceof Error ? err.message : err}`);
+  });
+  // setComboboxByText was input → enforce input-gap before next click (download).
+  await waitAfterInput(page, `attribution → ${label}`);
+  return graphqlArrived;
 }
 
 export async function clickTab(page: Page, name: string): Promise<boolean> {
@@ -619,6 +745,7 @@ export async function setComboboxByText(page: Page, currentPattern: RegExp, opti
 
   await humanScrollIntoView(page, combobox, `combobox ${option}`);
   await combobox.click();
+  recordMetaAction('click');
   await waitAfterInput(page, `open combobox for ${option}`);
 
   const target = page.getByRole('option', { name: option, exact: true }).first();
@@ -811,6 +938,7 @@ async function downloadButton(page: Page, index: number, label: string, download
 
     const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
     await button.click({ timeout: 10000 });
+    recordMetaAction('download');
     await waitAfterInput(page, `download click ${label}`);
     const download = await downloadPromise;
     const filename = download.suggestedFilename();
@@ -1003,8 +1131,9 @@ async function navigateCalendarToMonth(page: Page, target: Date): Promise<boolea
   if (!arrow) return false;
 
   await arrow.click({ timeout: 5_000 }).catch(() => undefined);
-  // Calendar grids re-render with a brief animation; settle before re-scanning.
-  await page.waitForTimeout(400);
+  // Caller invokes us in a loop walking N months — each iter is click → click,
+  // so enforce the ≥1s input-gap (was a flat 400ms = burst-clicking signature).
+  await waitAfterInput(page, `calendar arrow ${direction}`);
   return true;
 }
 

@@ -11,6 +11,7 @@
  */
 
 import { logger } from '@config/logger';
+import { getDb } from '@config/database';
 import { AuthService } from '@services/authService';
 import { AuthSessionModel } from '@models/authSessionModel';
 import { CookieManager } from '@scraper/cookieManager';
@@ -25,7 +26,7 @@ import { ProductModel } from '@models/productModel';
 import { getAllScrapers, getRegisteredPanels } from './registry';
 import { persistPanelData } from './persister';
 import { isPanelAllowed } from './productPanelMatrix';
-import { assertNotCoolingDown, humanPause, setCooldown } from '@scraper/pacing';
+import { assertNotCoolingDown, assertNotInProtectedRecovery, humanPause, setCooldown } from '@scraper/pacing';
 import { RateLimitError } from '@scraper/rateLimit';
 import { updateProgress, recordSuccess, recordError, resetProgress } from './backfillProgress';
 import type { PanelScrapeResult, ProductScrapeResult } from './types';
@@ -43,36 +44,52 @@ import type { ProductDateRange } from '../scripts/backfillPlanner';
 
 /**
 /**
- * Resume support: a (productId, panel, snapshot_date) tuple is "done" if its
- * panel_* table already has a row. The product-first backfill consults this
- * before re-scraping each panel-week, so a tick that crashed mid-batch
- * doesn't redo work the previous tick already persisted.
+ * Resume support: a (productId, panel, snapshot_date, period_days) tuple is
+ * "done" if the corresponding panel_* table already has a row at that exact
+ * (snapshot_date, period_days). period_days is essential — a monthly
+ * snapshot whose month-end falls on a Sunday (e.g., 2025-08-31, 2025-11-30)
+ * shares snapshot_date with the weekly snapshot for that same Sunday.
+ * Without the period_days filter the resume check matched the weekly row
+ * and silently skipped the monthly scrape (observed 2026-05-09 on DF
+ * 2025-11). Use raw SQL with both keys to avoid that ambiguity.
  *
- * Funnel: rows are keyed by attribution. The 2026-05-08 review pointed out
- * that treating "any attribution sufficient" silently skips weeks that have
- * only one attribution but were requested with two — those weeks would
- * never get the missing attribution. Now we check EACH requested attribution
- * individually and only return true when all of them are present.
+ * Funnel: rows are keyed also by attribution. We require every requested
+ * attribution to have a row at this (snapshot_date, period_days) before
+ * skipping — otherwise a partial run leaves one attribution missing
+ * forever.
  */
 function panelHasData(
   panel: PanelName,
   productId: string,
   snapshotDate: string,
+  periodDays: number,
   requiredAttributions?: FunnelAttribution[],
 ): boolean {
-  switch (panel) {
-    case 'overview': return Boolean(OverviewModel.findByDate(productId, snapshotDate));
-    case 'funnel': {
-      const attrs = requiredAttributions && requiredAttributions.length
-        ? requiredAttributions
-        : ['last-touch surface' as FunnelAttribution, 'event surface' as FunnelAttribution];
-      return attrs.every(attr => Boolean(FunnelModel.findByDate(productId, snapshotDate, attr)));
-    }
-    case 'revenue': return Boolean(RevenueModel.findByDate(productId, snapshotDate));
-    case 'addon_content': return Boolean(AddonContentModel.findByDate(productId, snapshotDate));
-    case 'engagement': return Boolean(EngagementModel.findByDate(productId, snapshotDate));
-    default: return false;
+  const db = getDb();
+  if (panel === 'funnel') {
+    const attrs = requiredAttributions && requiredAttributions.length
+      ? requiredAttributions
+      : ['last-touch surface' as FunnelAttribution, 'event surface' as FunnelAttribution];
+    return attrs.every(attr => {
+      const row = db.prepare(
+        'SELECT 1 FROM panel_funnel WHERE product_id = ? AND snapshot_date = ? AND period_days = ? AND attribution = ? LIMIT 1'
+      ).get(productId, snapshotDate, periodDays, attr);
+      return Boolean(row);
+    });
   }
+  const tableMap: Record<PanelName, string | null> = {
+    overview: 'panel_overview',
+    funnel: 'panel_funnel',
+    revenue: 'panel_revenue',
+    addon_content: 'panel_addon_content',
+    engagement: 'panel_engagement',
+  };
+  const table = tableMap[panel];
+  if (!table) return false;
+  const row = db.prepare(
+    `SELECT 1 FROM ${table} WHERE product_id = ? AND snapshot_date = ? AND period_days = ? LIMIT 1`
+  ).get(productId, snapshotDate, periodDays);
+  return Boolean(row);
 }
 
 export interface WorkerRunOptions {
@@ -128,8 +145,13 @@ export const ScrapingWorker = {
     }
 
     // Step 0: Refuse to scrape during a global cooldown — a previous run already
-    // tripped Meta's rate limit and we owe the platform a break.
+    // tripped Meta's rate limit and we owe the platform a break. Also check
+    // protected-recovery state: if we triggered ≥2 cooldowns in the last 6h,
+    // Meta's platform-side counter is still hot even though our local cooldown
+    // expired. Today's incident showed kill-restart cycles charging straight
+    // into Meta after each 30m cooldown lapsed, escalating us into a hard 429.
     assertNotCoolingDown();
+    assertNotInProtectedRecovery();
 
     // Step 1: Verify auth (skip if caller already validated)
     if (!options.skipAuthCheck) {
@@ -421,7 +443,16 @@ export const ScrapingWorker = {
               ? options.funnelAttributions
               : (['last-touch surface', 'event surface'] as FunnelAttribution[]))
           : undefined;
-        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate, resumeAttributions)) {
+        // period_days is what distinguishes a weekly snapshot (7) from a
+        // monthly one (28..31) on the same snapshot_date — necessary for the
+        // resume gate when month-end happens to fall on a Sunday (rare but
+        // real, e.g., 2025-08-31, 2025-11-30).
+        const expectedPeriodDays = (() => {
+          const start = new Date(`${dateRange.startDate}T00:00:00`);
+          const end = new Date(`${dateRange.endDate}T00:00:00`);
+          return Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60_000)) + 1;
+        })();
+        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate, expectedPeriodDays, resumeAttributions)) {
           logger.info(`[${productId}] Skipping ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} — already persisted (resume)`);
           panelResults.push({
             panel: scraper.name,

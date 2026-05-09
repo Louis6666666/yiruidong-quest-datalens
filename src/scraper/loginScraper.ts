@@ -18,6 +18,19 @@ import { logger } from '@config/logger';
 import { getBrowserContext, newPage, takeScreenshot } from './browser';
 import { CookieManager } from './cookieManager';
 
+/**
+ * Jittered post-input wait. Login flow used to use fixed waitForTimeout(N)
+ * values (1500/2000/3000ms), which is a textbook robotic signature against
+ * Meta's auth flow. All inputs here go through this so the gap between two
+ * simulated clicks is always ≥1s and never the same value twice.
+ */
+async function jitteredWait(page: Page, baseMs: number): Promise<void> {
+  const min = Math.max(1_000, Math.floor(baseMs * 0.7));
+  const max = Math.max(min + 200, Math.floor(baseMs * 1.3));
+  const ms = min + Math.floor(Math.random() * (max - min));
+  await page.waitForTimeout(ms);
+}
+
 const META_DASHBOARD_URL = 'https://dashboard.oculus.com';
 const META_LOGIN_URL = 'https://www.meta.com/login/';
 
@@ -106,7 +119,7 @@ export async function loginToMetaDashboard(): Promise<LoginResult> {
       }
       // Wait for redirect to the real login page
       await page.waitForLoadState('networkidle').catch(() => {});
-      await page.waitForTimeout(2000);
+      await jitteredWait(page, 2000);
       const urlAfterClick = page.url();
       logger.info(`URL after clicking Log in: ${urlAfterClick}`);
       screenshotPath = await takeScreenshot(page, '02_after_login_btn');
@@ -150,7 +163,7 @@ export async function loginToMetaDashboard(): Promise<LoginResult> {
         return { success: false, message: 'Could not find "Use mobile number or email" option on auth.meta.com', screenshotPath };
       }
       await page.waitForLoadState('networkidle').catch(() => {});
-      await page.waitForTimeout(1500);
+      await jitteredWait(page, 1500);
       screenshotPath = await takeScreenshot(page, '02b_after_method_select');
       logger.info(`URL after method selection: ${page.url()}`);
     }
@@ -207,7 +220,7 @@ export async function loginToMetaDashboard(): Promise<LoginResult> {
     }
 
     await page.waitForLoadState('networkidle').catch(() => {});
-    await page.waitForTimeout(2000);
+    await jitteredWait(page, 2000);
     screenshotPath = await takeScreenshot(page, '04_after_email_next');
 
     // Meta may show email verification code page instead of password page
@@ -219,7 +232,7 @@ export async function loginToMetaDashboard(): Promise<LoginResult> {
       logger.info('Detected email verification page — clicking "Enter password instead"...');
       await enterPasswordInstead.click();
       await page.waitForLoadState('networkidle').catch(() => {});
-      await page.waitForTimeout(2000);
+      await jitteredWait(page, 2000);
       await takeScreenshot(page, '04b_after_enter_password');
     }
 
@@ -275,7 +288,7 @@ export async function loginToMetaDashboard(): Promise<LoginResult> {
     }
 
     await page.waitForLoadState('networkidle').catch(() => {});
-    await page.waitForTimeout(3000);
+    await jitteredWait(page, 3000);
     screenshotPath = await takeScreenshot(page, '06_after_submit');
 
     const urlAfterLogin = page.url();

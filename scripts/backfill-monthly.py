@@ -146,25 +146,27 @@ def product_earliest_month(db: sqlite3.Connection, product_id: str) -> date | No
 
 def has_monthly_row(db: sqlite3.Connection, product_id: str, ptype: str,
                     snapshot_date: str, period_days: int) -> bool:
-    """Has at least one panel_* row for this (product, monthly-snapshot)?"""
+    """Has EVERY relevant panel_* table got a monthly row for this product+month?
+
+    Returns True only when all panels for this product type have at least one
+    row at (snapshot_date, period_days). If any panel is missing — e.g., the
+    overview landed but the cooldown blocked the funnel — return False so
+    a re-run picks the month back up.
+    """
     tables = PANEL_TABLES_BY_TYPE.get(ptype, [])
+    if not tables:
+        return False
     for table in tables:
-        col_filter = "AND period_days = ?"
-        if table == 'panel_funnel':
-            # funnel keyed also by attribution; presence of either attribution row
-            # is enough for "monthly snapshot already exists".
-            row = db.execute(
-                f"SELECT 1 FROM {table} WHERE product_id=? AND snapshot_date=? AND period_days=? LIMIT 1",
-                (product_id, snapshot_date, period_days),
-            ).fetchone()
-        else:
-            row = db.execute(
-                f"SELECT 1 FROM {table} WHERE product_id=? AND snapshot_date=? AND period_days=? LIMIT 1",
-                (product_id, snapshot_date, period_days),
-            ).fetchone()
-        if row:
-            return True
-    return False
+        # funnel is keyed also by attribution; we count the month "done" when
+        # at least one attribution row is present (the cutoff guard skips
+        # last-touch for old months by design).
+        row = db.execute(
+            f"SELECT 1 FROM {table} WHERE product_id=? AND snapshot_date=? AND period_days=? LIMIT 1",
+            (product_id, snapshot_date, period_days),
+        ).fetchone()
+        if not row:
+            return False
+    return True
 
 
 def main() -> int:
@@ -240,6 +242,22 @@ def main() -> int:
             # Session may have expired during a long run — relogin and retry once.
             emit(f'  [{i}/{len(work)}] {label} → 401, re-login')
             cookie = login(email, password)
+            code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie)
+            dur = round(time.time() - start, 1)
+        # Cooldown handling: when a previous panel-week tripped Meta's rate
+        # limit, the cooldown gate refuses every subsequent /scrape/run with
+        # 429 + cooldown.remainingMs until it expires (default 30 min). The
+        # original implementation flew past 10 batches in 0s each, all
+        # FAILED. Now: sleep the reported remaining + 30s buffer, then retry
+        # the same batch. If the retry ALSO 429s (rare — a fresh rate limit
+        # was hit immediately), give up on this batch and let the next one
+        # try; another rerun of the script will pick it up on idempotency.
+        if code == 429 and isinstance(resp.get('cooldown'), dict):
+            remaining_ms = resp['cooldown'].get('remainingMs', 0) or 0
+            sleep_secs = max(60, int(remaining_ms / 1000) + 30)
+            emit(f'  [{i}/{len(work)}] {label} → 429 cooldown ({remaining_ms}ms), sleeping {sleep_secs}s then retry')
+            time.sleep(sleep_secs)
+            start = time.time()
             code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie)
             dur = round(time.time() - start, 1)
         if code == 200 and resp.get('ok') and resp.get('data') and resp['data'][0].get('status') == 'success':

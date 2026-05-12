@@ -4,6 +4,16 @@ import type { PanelEngagement, PanelEngagementInput } from '../types/panels';
 function serialize(input: Partial<PanelEngagementInput>): Record<string, any> {
   return {
     ...input,
+    // Scalar columns default to null for monthly mode (CSVs skipped).
+    // better-sqlite3 named params reject `undefined`.
+    active_users: input.active_users ?? null,
+    new_users: input.new_users ?? null,
+    retained_7d: input.retained_7d ?? null,
+    retained_30d: input.retained_30d ?? null,
+    resurrected_7d: input.resurrected_7d ?? null,
+    resurrected_30d: input.resurrected_30d ?? null,
+    avg_time_per_user_minutes: input.avg_time_per_user_minutes ?? null,
+    avg_time_per_session_minutes: input.avg_time_per_session_minutes ?? null,
     ts_active_users: input.ts_active_users ? JSON.stringify(input.ts_active_users) : null,
     ts_growth: input.ts_growth ? JSON.stringify(input.ts_growth) : null,
     ts_time_spent: input.ts_time_spent ? JSON.stringify(input.ts_time_spent) : null,

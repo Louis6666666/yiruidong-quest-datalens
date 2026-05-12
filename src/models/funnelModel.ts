@@ -4,6 +4,20 @@ import type { PanelFunnel, PanelFunnelInput } from '../types/panels';
 function serialize(input: Partial<PanelFunnelInput>): Record<string, any> {
   return {
     ...input,
+    // Scalar columns default to null for monthly mode where CSVs are skipped.
+    // better-sqlite3 named params reject `undefined`.
+    delay_days: input.delay_days ?? 3,
+    reach: input.reach ?? null,
+    clicks: input.clicks ?? null,
+    conversions: input.conversions ?? null,
+    wishlist_adds: input.wishlist_adds ?? null,
+    reach_to_click_rate: input.reach_to_click_rate ?? null,
+    click_to_conversion_rate: input.click_to_conversion_rate ?? null,
+    reach_to_conversion_rate: input.reach_to_conversion_rate ?? null,
+    active_wishlists: input.active_wishlists ?? null,
+    wishlist_additions: input.wishlist_additions ?? null,
+    wishlist_purchases: input.wishlist_purchases ?? null,
+    wishlist_deletions: input.wishlist_deletions ?? null,
     surface_totals: input.surface_totals ? JSON.stringify(input.surface_totals) : null,
     surface_rates: input.surface_rates ? JSON.stringify(input.surface_rates) : null,
     ts_funnel: input.ts_funnel ? JSON.stringify(input.ts_funnel) : null,

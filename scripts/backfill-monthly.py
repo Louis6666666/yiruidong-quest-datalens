@@ -45,6 +45,8 @@ API = 'http://localhost:4001/api'
 DB_PATH = ROOT / 'data' / 'datalens.sqlite'
 CREDS_PATH = ROOT / 'data' / 'script-credentials.txt'
 LOG_PATH = ROOT / 'logs' / f'backfill-monthly-{datetime.now().strftime("%Y%m%d-%H%M%S")}.log'
+INTER_PRODUCT_SLEEP_SEC = int(os.environ.get('MONTHLY_BACKFILL_INTER_PRODUCT_SLEEP_SEC', '900'))
+STOP_ON_PARTIAL = os.environ.get('MONTHLY_BACKFILL_STOP_ON_PARTIAL', '1').strip().lower() not in ('0', 'false', 'no')
 
 PANEL_TABLES_BY_TYPE = {
     'paid':          ['panel_overview', 'panel_funnel', 'panel_revenue', 'panel_addon_content', 'panel_engagement'],
@@ -91,6 +93,45 @@ def http_post(url: str, body: dict, cookie: str | None = None, timeout: int = 90
         except Exception:
             body = {'raw': text}
         return e.code, body, ''
+
+
+def http_get(url: str, cookie: str | None = None, timeout: int = 30) -> tuple[int, dict]:
+    headers = {}
+    if cookie:
+        headers['Cookie'] = cookie
+    req = urllib.request.Request(url, headers=headers, method='GET')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            text = resp.read().decode('utf-8')
+            return resp.status, json.loads(text) if text else {}
+    except urllib.error.HTTPError as e:
+        text = e.read().decode('utf-8') if e else ''
+        try:
+            body = json.loads(text) if text else {}
+        except Exception:
+            body = {'raw': text}
+        return e.code, body
+
+
+def wait_until_scraper_ready(cookie: str, emit) -> bool:
+    while True:
+        code, body = http_get(f'{API}/scrape/scheduler', cookie=cookie)
+        if code != 200:
+            emit(f'scheduler readiness check failed: http={code} body={str(body)[:200]}')
+            return False
+        cooldown = body.get('cooldown') or {}
+        worker = body.get('worker') or {}
+        if cooldown.get('active'):
+            remaining_ms = int(cooldown.get('remainingMs') or 0)
+            sleep_secs = max(60, int(remaining_ms / 1000) + 60)
+            emit(f'cooldown active before monthly scrape; sleeping {sleep_secs}s')
+            time.sleep(sleep_secs)
+            continue
+        if body.get('running') or worker.get('running'):
+            emit('scraper already running before monthly scrape; sleeping 300s')
+            time.sleep(300)
+            continue
+        return True
 
 
 def login(email: str, password: str) -> str:
@@ -245,6 +286,10 @@ def main() -> int:
     ok = 0
     fail = 0
     for i, p in enumerate(plan_by_product, start=1):
+        if not wait_until_scraper_ready(cookie, emit):
+            fail += 1
+            break
+
         label = f'{p["name"]:<22} ({len(p["ranges"])} months in 1 session)'
         start = time.time()
         body = {
@@ -258,30 +303,35 @@ def main() -> int:
             cookie = login(email, password)
             code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie, timeout=4 * 3600)
             dur = round(time.time() - start, 1)
-        # 429 cooldown — wait it out (Meta says shut up), then retry the
-        # whole product. The worker's resume check skips months already
-        # persisted before the 429, so the retry only redoes what failed.
+        # 429 cooldown means Meta says "stop". Do not retry inside the same
+        # process; leave the remaining months for the next operator run after
+        # cooldown/protected-recovery has settled.
         if code == 429 and isinstance(resp.get('cooldown'), dict):
             remaining_ms = resp['cooldown'].get('remainingMs', 0) or 0
-            sleep_secs = max(60, int(remaining_ms / 1000) + 30)
-            emit(f'  [{i}/{len(plan_by_product)}] {label} → 429 cooldown ({remaining_ms}ms), sleeping {sleep_secs}s then retry')
-            time.sleep(sleep_secs)
-            start = time.time()
-            code, resp, _ = http_post(f'{API}/scrape/run', body, cookie=cookie, timeout=4 * 3600)
-            dur = round(time.time() - start, 1)
+            emit(f'  [{i}/{len(plan_by_product)}] {label} → 429 cooldown ({remaining_ms}ms), stopping this run')
+            fail += 1
+            break
         if code == 200 and resp.get('ok') and resp.get('data'):
             run = resp['data'][0] if resp['data'] else {}
             status = run.get('status', '?')
             panels_ok = run.get('panelsOk', '?')
             panels_total = run.get('panelsTotal', '?')
             emit(f'  [{i}/{len(plan_by_product)}] {label} → {status.upper()} ({panels_ok}/{panels_total} panel-runs, {dur}s = {round(dur/60,1)}min)')
-            if status in ('success', 'partial'):
+            if status == 'success':
                 ok += 1
             else:
                 fail += 1
+                if status == 'partial' and STOP_ON_PARTIAL:
+                    emit('partial monthly scrape; stopping this run so the missing tuple can be inspected/retried without hammering Meta')
+                    break
         else:
             emit(f'  [{i}/{len(plan_by_product)}] {label} → FAILED http={code} ({dur}s) resp={str(resp)[:300]}')
             fail += 1
+            break
+
+        if i < len(plan_by_product) and INTER_PRODUCT_SLEEP_SEC > 0:
+            emit(f'inter-product cooldown sleep {INTER_PRODUCT_SLEEP_SEC}s before next monthly scrape')
+            time.sleep(INTER_PRODUCT_SLEEP_SEC)
     emit(f'monthly backfill done: {ok}/{len(plan_by_product)} products OK, {fail} failed')
     log.close()
     return 0 if fail == 0 else 1

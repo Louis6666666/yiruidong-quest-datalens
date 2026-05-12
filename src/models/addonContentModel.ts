@@ -4,6 +4,14 @@ import type { PanelAddonContent, PanelAddonContentInput } from '../types/panels'
 function serialize(input: Partial<PanelAddonContentInput>): Record<string, any> {
   return {
     ...input,
+    // Scalar columns default to null for monthly mode (CSVs skipped).
+    // better-sqlite3 named params reject `undefined`.
+    total_revenue: input.total_revenue ?? null,
+    total_entitlements: input.total_entitlements ?? null,
+    first_time_entitlements: input.first_time_entitlements ?? null,
+    total_bundles: input.total_bundles ?? null,
+    arpu: input.arpu ?? null,
+    arppu: input.arppu ?? null,
     ts_entitlements: input.ts_entitlements ? JSON.stringify(input.ts_entitlements) : null,
     ts_bundles: input.ts_bundles ? JSON.stringify(input.ts_bundles) : null,
     ts_first_time_vs_recurring: input.ts_first_time_vs_recurring ? JSON.stringify(input.ts_first_time_vs_recurring) : null,

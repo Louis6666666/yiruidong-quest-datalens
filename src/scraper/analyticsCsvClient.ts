@@ -4,7 +4,7 @@ import type { Locator, Page } from 'playwright';
 import { env } from '@config/env';
 import { logger } from '@config/logger';
 import { detectRateLimit, RateLimitError } from './rateLimit';
-import { recordMetaAction } from './pacing';
+import { assertNotCoolingDown, recordMetaAction } from './pacing';
 import type { Product } from '../types/panels';
 
 export interface CsvDownload {
@@ -236,11 +236,13 @@ export async function openAnalyticsPanel(
   const started = Date.now();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: env.SCRAPER_TIMEOUT_MS });
   recordMetaAction('goto');
+  assertNotCoolingDown();
   let networkidleFailed = false;
   await page.waitForLoadState('networkidle').catch((err) => {
     networkidleFailed = true;
     logger.warn(`[analytics] networkidle did not fire after goto ${product.id}/${panel} ${range.startDate}..${range.endDate}: ${err instanceof Error ? err.message : err}`);
   });
+  assertNotCoolingDown();
   // No fixed input-gap here: page.goto/networkidle are non-input ops, and the
   // humanScrollSurvey below provides plenty of natural spacing before the next
   // .click() the panel scraper will issue.
@@ -298,17 +300,21 @@ export async function setAnalyticsDateRange(
   }
 
   await humanScrollIntoView(page, dateRangeButton, 'analytics date range button');
+  assertNotCoolingDown();
   await dateRangeButton.click({ timeout: 10_000 });
+  recordMetaAction('click');
   await waitAfterInput(page, 'open analytics date picker');
 
   const customRadio = page.getByRole('radio', { name: /custom/i }).first();
   if (await customRadio.count()) {
     await customRadio.click().catch(() => undefined);
+    recordMetaAction('click');
     await waitAfterInput(page, 'select CUSTOM date preset');
   } else {
     const customText = page.getByText(/CUSTOM|自定义/i).first();
     if (await customText.count()) {
       await customText.click().catch(() => undefined);
+      recordMetaAction('click');
       await waitAfterInput(page, 'select CUSTOM date preset');
     }
   }
@@ -337,9 +343,11 @@ export async function setAnalyticsDateRange(
   await updateButton.click({ timeout: 10_000 });
   recordMetaAction('click');
   await waitForResponse;
+  assertNotCoolingDown();
   await page.waitForLoadState('networkidle').catch((err) => {
     logger.warn(`[analytics] networkidle did not fire after date apply ${startDate}..${endDate}: ${err instanceof Error ? err.message : err}`);
   });
+  assertNotCoolingDown();
   // No fixed input-gap here: graphql + networkidle are non-input ops, and
   // humanScrollSurvey below provides natural spacing before the next click.
 
@@ -421,6 +429,14 @@ export async function downloadFunnelCsvs(
   const attribution = options.attribution ?? 'last-touch surface';
   const range = getAnalyticsDateRange(options.dateRange);
   const sd = range.snapshotDate;
+  const isMonthly = range.periodDays >= 28;
+
+  // Monthly mode: per operator instruction, skip last-touch entirely. Only
+  // event-surface monthly is in scope until Meta backfills monthly last-touch.
+  if (isMonthly && attribution === 'last-touch surface') {
+    logger.info(`[funnel] monthly last-touch deferred per operator policy; skipping ${product.id} ${range.startDate}..${range.endDate}`);
+    return { downloads, kpis };
+  }
 
   await openAnalyticsPanel(page, product, 'funnel', options.dateRange);
   logger.info(`[funnel] entering setFunnelAttribution for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
@@ -435,11 +451,29 @@ export async function downloadFunnelCsvs(
   // for this (date, attribution) tuple — return empty so the caller marks
   // this scrape as failed and moves on. Saves ~60s/month on doomed scrapes
   // (HS/PD funnel pre-cutoff, 2025-11 transitional).
-  if (!chartRefreshed) {
+  //
+  // Monthly bypass: the rationale above is CSV-specific. On monthly we read
+  // KPI numbers from the DOM (which renders even when graphql is cached/
+  // already settled from a previous visit), so a missing graphql signal
+  // isn't grounds to skip — try the DOM scrape regardless.
+  if (!chartRefreshed && !isMonthly) {
     logger.warn(`[funnel] skipping download phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution} — chart did not refresh (no graphql response)`);
     return { downloads, kpis };
   }
-  logger.info(`[funnel] starting CSV download phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
+  if (!chartRefreshed && isMonthly) {
+    logger.info(`[funnel] proceeding with monthly DOM scrape despite chartRefreshed=false (combobox may have been a no-op)`);
+  }
+  logger.info(`[funnel] starting ${isMonthly ? 'KPI scrape' : 'CSV download'} phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
+
+  // Monthly: skip CSV downloads; capture per-tab KPI numbers from the chart
+  // section. Each time-series tab (Reach / Clicks / Conversions / Wishlist
+  // adds) displays a single headline total above its chart that represents
+  // the natural-month sum the operator wants. Surface breakdown JSON
+  // (surface_totals / surface_rates) stays NULL on monthly — frontend can
+  // derive surface mix from weekly snapshots if needed.
+  const maybeDownload = isMonthly
+    ? async (_i: number, _label: string) => undefined
+    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
 
   // Funnel conversion CSVs (app_funnel_steps / reach_to_conversion) are redundant —
   // surface_totals "All" row contains the same data plus wishlist column.
@@ -455,21 +489,71 @@ export async function downloadFunnelCsvs(
   for (const name of ['Totals', 'Events', 'Surface totals']) {
     if (await clickTab(page, name)) break;
   }
-  await downloadButton(page, 1, 'funnel_events_by_surface_totals', downloads, sd);
+  await maybeDownload(1, 'funnel_events_by_surface_totals');
   await clickTab(page, 'Conversion rates');
-  await downloadButton(page, 1, 'funnel_events_by_surface_conversion_rates', downloads, sd);
+  await maybeDownload(1, 'funnel_events_by_surface_conversion_rates');
 
-  for (const tab of ['Reach', 'Clicks', 'Conversions', 'App adds to wishlist']) {
-    await clickTab(page, tab);
-    await downloadButton(page, 2, `funnel_time_series_${slug(tab)}`, downloads, sd);
+  // Monthly: funnel KPIs live as 4 big-font numbers at the top of the page
+  // (the funnel diagram totals), not anchored to Download CSV buttons. Pull
+  // them in document order — Meta renders them left-to-right as
+  // Reach → Clicks → Conversions → Adds (matches the chart-tab order used
+  // in the weekly CSV path above).
+  if (isMonthly) {
+    const funnelTotals = await page.evaluate(() => {
+      const big: { value: string; numeric: number; top: number }[] = [];
+      const candidates = document.querySelectorAll('*');
+      for (let i = 0; i < candidates.length; i++) {
+        const el = candidates[i] as HTMLElement;
+        const fs = parseFloat(window.getComputedStyle(el).fontSize) || 0;
+        if (fs < 28) continue;
+        const direct = Array.from(el.childNodes)
+          .filter(n => n.nodeType === Node.TEXT_NODE)
+          .map(n => (n.textContent ?? '').trim())
+          .join('');
+        if (!direct) continue;
+        // Strict: a comma-grouped integer (1,234 / 12,345 / 867,116). The
+        // funnel diagram uses this format; we deliberately ignore non-comma
+        // numbers (axis labels, percentages, etc).
+        if (!/^[\d]{1,3}(,[\d]{3})+$/.test(direct)) continue;
+        const numeric = parseInt(direct.replace(/,/g, ''), 10);
+        if (!Number.isFinite(numeric)) continue;
+        big.push({ value: direct, numeric, top: el.getBoundingClientRect().top });
+      }
+      // Sort top-to-bottom, then by document order at the same line.
+      big.sort((a, b) => a.top - b.top);
+      // Dedup adjacent identicals (some pages render shadow DOM mirrors).
+      const out: { value: string; numeric: number }[] = [];
+      for (const item of big) {
+        if (out.length && out[out.length - 1].value === item.value && Math.abs((out[out.length - 1] as any).top - item.top) < 5) continue;
+        out.push({ value: item.value, numeric: item.numeric });
+      }
+      return out.slice(0, 4);
+    }).catch(() => [] as { value: string; numeric: number }[]);
+
+    const labels = ['funnel_kpi_reach', 'funnel_kpi_clicks', 'funnel_kpi_conversions', 'funnel_kpi_app_adds_to_wishlist'];
+    for (let i = 0; i < funnelTotals.length && i < labels.length; i++) {
+      const v = funnelTotals[i];
+      kpis.push({ label: labels[i], value: v.value, numeric: v.numeric });
+      logger.info(`[kpi] "${labels[i]}": ${v.value} (${v.numeric})`);
+    }
   }
 
-  await clickTab(page, 'Funnel Steps from Unique Clicks');
-  await downloadButton(page, 3, 'funnel_conversion_time_series_unique_clicks', downloads, sd);
-  await clickTab(page, 'Conversions from Wishlist in Last 90 Days');
-  await downloadButton(page, 3, 'funnel_conversion_time_series_wishlist_90d', downloads, sd);
+  // For weekly path only: still iterate the per-tab CSVs.
+  if (!isMonthly) {
+    for (const tab of ['Reach', 'Clicks', 'Conversions', 'App adds to wishlist']) {
+      await clickTab(page, tab);
+      await maybeDownload(2, `funnel_time_series_${slug(tab)}`);
+    }
+  }
 
-  await downloadButton(page, 4, 'funnel_wishlist_time_series', downloads, sd);
+  if (!isMonthly) {
+    await clickTab(page, 'Funnel Steps from Unique Clicks');
+    await maybeDownload(3, 'funnel_conversion_time_series_unique_clicks');
+    await clickTab(page, 'Conversions from Wishlist in Last 90 Days');
+    await maybeDownload(3, 'funnel_conversion_time_series_wishlist_90d');
+
+    await maybeDownload(4, 'funnel_wishlist_time_series');
+  }
   return { downloads, kpis };
 }
 
@@ -482,13 +566,22 @@ export async function downloadRevenueCsvs(
   const kpis: ChartKpi[] = [];
   const range = getAnalyticsDateRange(dateRange);
   const sd = range.snapshotDate;
+  // Monthly mode (period_days >= 28): Meta's monthly view returns aggregated
+  // CSVs (by item, not by date) that don't fit the weekly per-day schema. We
+  // collect KPI cards from the DOM only — daily-granularity series are
+  // assembled from weekly snapshots in the frontend. See memory
+  // feedback_monthly_no_csv.md.
+  const isMonthly = range.periodDays >= 28;
+  const maybeDownload = isMonthly
+    ? async (_i: number, _label: string) => undefined
+    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
   await openAnalyticsPanel(page, product, 'revenue', dateRange);
 
   const isPaid = product.product_type === 'paid';
 
   // Count download buttons to detect page layout
   const buttonCount = await page.locator('[role=button]:has-text("Download CSV")').count();
-  logger.info(`[revenue] ${product.name}: ${buttonCount} download buttons found (isPaid=${isPaid})`);
+  logger.info(`[revenue] ${product.name}: ${buttonCount} download buttons found (isPaid=${isPaid}, isMonthly=${isMonthly})`);
 
   if (isPaid) {
     // Paid product layout has extra sections:
@@ -503,18 +596,18 @@ export async function downloadRevenueCsvs(
     // 1. Total revenue — KPI + CSV
     const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
     if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
-    await downloadButton(page, 0, 'revenue_total_revenue', downloads, sd);
+    await maybeDownload(0, 'revenue_total_revenue');
 
     // 2. App sales revenue — Tab ① Revenue (USD) — KPI + CSV
     const kpiAppSales = await scrapeChartKpi(page, 1, 'revenue_app_sales_revenue');
     if (kpiAppSales) kpis.push(kpiAppSales);
-    await downloadButton(page, 1, 'revenue_app_sales_revenue', downloads, sd);
+    await maybeDownload(1, 'revenue_app_sales_revenue');
 
     // 2. App sales revenue — Tab ② Copies sold — KPI + CSV
     await clickTab(page, 'Copies sold');
     const kpiCopies = await scrapeChartKpi(page, 1, 'revenue_copies_sold');
     if (kpiCopies) kpis.push(kpiCopies);
-    await downloadButton(page, 1, 'revenue_copies_sold', downloads, sd);
+    await maybeDownload(1, 'revenue_copies_sold');
 
     // Switch back to Revenue (USD) tab for next sections
     await clickTab(page, 'Revenue (USD)');
@@ -522,29 +615,29 @@ export async function downloadRevenueCsvs(
     // 3. App entitlements — KPI + CSV
     const kpiAppEnt = await scrapeChartKpi(page, 2, 'revenue_app_entitlements');
     if (kpiAppEnt) kpis.push(kpiAppEnt);
-    await downloadButton(page, 2, 'revenue_app_entitlements', downloads, sd);
+    await maybeDownload(2, 'revenue_app_entitlements');
 
     // 4. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
     const kpiAddonUsd = await scrapeChartKpi(page, 3, 'revenue_addon_revenue_usd');
     if (kpiAddonUsd) kpis.push(kpiAddonUsd);
-    await downloadButton(page, 3, 'revenue_addon_revenue_usd', downloads, sd);
+    await maybeDownload(3, 'revenue_addon_revenue_usd');
 
     // 4. Add-on content revenue — Tab ② Entitlements — KPI + CSV
     await clickTab(page, 'Entitlements');
     const kpiAddonEnt = await scrapeChartKpi(page, 3, 'revenue_addon_entitlements');
     if (kpiAddonEnt) kpis.push(kpiAddonEnt);
-    await downloadButton(page, 3, 'revenue_addon_entitlements', downloads, sd);
+    await maybeDownload(3, 'revenue_addon_entitlements');
 
     // 5. Add-on content items (table)
-    await downloadButton(page, 4, 'revenue_addon_items', downloads, sd);
+    await maybeDownload(4, 'revenue_addon_items');
 
     // 6. Refunds — KPI + CSV
     const kpiRefunds = await scrapeChartKpi(page, 5, 'revenue_refunds');
     if (kpiRefunds) kpis.push(kpiRefunds);
-    await downloadButton(page, 5, 'revenue_refunds', downloads, sd);
+    await maybeDownload(5, 'revenue_refunds');
 
     // 7. Refunds by reason (table)
-    await downloadButton(page, 6, 'revenue_refunds_by_reason', downloads, sd);
+    await maybeDownload(6, 'revenue_refunds_by_reason');
   } else {
     // Free (IAP) product layout — original 5 sections:
     //   0: Total revenue
@@ -555,26 +648,26 @@ export async function downloadRevenueCsvs(
     // 1. Total revenue — KPI + CSV
     const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
     if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
-    await downloadButton(page, 0, 'revenue_total_revenue', downloads, sd);
+    await maybeDownload(0, 'revenue_total_revenue');
 
     // 2. App entitlements — KPI + CSV
     const kpiAppEnt = await scrapeChartKpi(page, 1, 'revenue_app_entitlements');
     if (kpiAppEnt) kpis.push(kpiAppEnt);
-    await downloadButton(page, 1, 'revenue_app_entitlements', downloads, sd);
+    await maybeDownload(1, 'revenue_app_entitlements');
 
     // 3. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
     const kpiAddonUsd = await scrapeChartKpi(page, 2, 'revenue_addon_revenue_usd');
     if (kpiAddonUsd) kpis.push(kpiAddonUsd);
-    await downloadButton(page, 2, 'revenue_addon_revenue_usd', downloads, sd);
+    await maybeDownload(2, 'revenue_addon_revenue_usd');
 
     // 3. Add-on content revenue — Tab ② Entitlements — KPI + CSV
     await clickTab(page, 'Entitlements');
     const kpiAddonEnt = await scrapeChartKpi(page, 2, 'revenue_addon_entitlements');
     if (kpiAddonEnt) kpis.push(kpiAddonEnt);
-    await downloadButton(page, 2, 'revenue_addon_entitlements', downloads, sd);
+    await maybeDownload(2, 'revenue_addon_entitlements');
 
     // 4. Add-on content revenue by item (table, no KPI)
-    await downloadButton(page, 3, 'revenue_addon_items', downloads, sd);
+    await maybeDownload(3, 'revenue_addon_items');
   }
 
   return { downloads, kpis };
@@ -589,6 +682,12 @@ export async function downloadAddonContentCsvs(
   const kpis: ChartKpi[] = [];
   const range = getAnalyticsDateRange(dateRange);
   const sd = range.snapshotDate;
+  // Monthly mode: skip CSVs (see feedback_monthly_no_csv.md). Keep KPI scrapes
+  // and tab clicks since each tab carries a distinct monthly KPI value.
+  const isMonthly = range.periodDays >= 28;
+  const maybeDownload = isMonthly
+    ? async (_i: number, _label: string) => undefined
+    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
   await openAnalyticsPanel(page, product, 'add-on-content', dateRange);
 
   // Time series tabs — each has a KPI in the top-left that changes with tab
@@ -596,11 +695,11 @@ export async function downloadAddonContentCsvs(
     await clickTab(page, tab);
     const kpi = await scrapeChartKpi(page, 0, `addon_kpi_${slug(tab)}`);
     if (kpi) kpis.push(kpi);
-    await downloadButton(page, 0, `addon_time_series_${slug(tab)}`, downloads, sd);
+    await maybeDownload(0, `addon_time_series_${slug(tab)}`);
   }
 
-  await downloadButton(page, 1, 'addon_entitlement_sources', downloads, sd);
-  await downloadButton(page, 2, 'addon_items', downloads, sd);
+  await maybeDownload(1, 'addon_entitlement_sources');
+  await maybeDownload(2, 'addon_items');
   return { downloads, kpis };
 }
 
@@ -613,12 +712,19 @@ export async function downloadEngagementCsvs(
   const kpis: ChartKpi[] = [];
   const range = getAnalyticsDateRange(dateRange);
   const sd = range.snapshotDate;
+  // Monthly mode: skip CSVs (see feedback_monthly_no_csv.md). Keep KPI scrapes
+  // and combobox switches since each combo populates a distinct KPI value.
+  // Retention block is download-only (no KPI), so skip it entirely on monthly.
+  const isMonthly = range.periodDays >= 28;
+  const maybeDownload = isMonthly
+    ? async (_i: number, _label: string) => undefined
+    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
   await openAnalyticsPanel(page, product, 'user-engagement', dateRange);
 
   // Active users — KPI + CSV
   const kpiActiveUsers = await scrapeChartKpi(page, 0, 'engagement_kpi_active_users');
   if (kpiActiveUsers) kpis.push(kpiActiveUsers);
-  await downloadButton(page, 0, 'engagement_active_users_daily', downloads, sd);
+  await maybeDownload(0, 'engagement_active_users_daily');
 
   // Growth accounting — KPI changes with each dropdown combo
   // Each combo wrapped in try-catch so one failure doesn't lose all KPIs
@@ -626,7 +732,7 @@ export async function downloadEngagementCsvs(
     await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'New users');
     const kpiNewUsers = await scrapeChartKpi(page, 1, 'engagement_kpi_growth_new_users');
     if (kpiNewUsers) kpis.push(kpiNewUsers);
-    await downloadButton(page, 1, 'engagement_growth_new_users_previous_30_days', downloads, sd);
+    await maybeDownload(1, 'engagement_growth_new_users_previous_30_days');
   } catch (e) { logger.warn(`[engagement] Growth new-users combo failed: ${e instanceof Error ? e.message : e}`); }
 
   for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
@@ -635,7 +741,7 @@ export async function downloadEngagementCsvs(
       await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
       const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_retained_${slug(timeframe)}`);
       if (kpi) kpis.push(kpi);
-      await downloadButton(page, 1, `engagement_growth_retained_users_${slug(timeframe)}`, downloads, sd);
+      await maybeDownload(1, `engagement_growth_retained_users_${slug(timeframe)}`);
     } catch (e) { logger.warn(`[engagement] Growth retained ${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
   }
 
@@ -645,35 +751,39 @@ export async function downloadEngagementCsvs(
       await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
       const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_resurrected_${slug(timeframe)}`);
       if (kpi) kpis.push(kpi);
-      await downloadButton(page, 1, `engagement_growth_resurrected_users_${slug(timeframe)}`, downloads, sd);
+      await maybeDownload(1, `engagement_growth_resurrected_users_${slug(timeframe)}`);
     } catch (e) { logger.warn(`[engagement] Growth resurrected ${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
   }
 
   // Avg time per user — KPI + CSV
   const kpiTimeUser = await scrapeChartKpi(page, 2, 'engagement_kpi_avg_time_per_user');
   if (kpiTimeUser) kpis.push(kpiTimeUser);
-  await downloadButton(page, 2, 'engagement_average_time_spent_per_user', downloads, sd);
+  await maybeDownload(2, 'engagement_average_time_spent_per_user');
 
   // Avg time per session — KPI + CSV
   const kpiTimeSession = await scrapeChartKpi(page, 3, 'engagement_kpi_avg_time_per_session');
   if (kpiTimeSession) kpis.push(kpiTimeSession);
-  await downloadButton(page, 3, 'engagement_average_time_spent_per_session', downloads, sd);
+  await maybeDownload(3, 'engagement_average_time_spent_per_session');
 
-  // Scroll retention section into view before interacting with its comboboxes
-  const retentionHeading = page.getByText('Retention', { exact: true }).first();
-  if (await retentionHeading.count()) {
-    await humanScrollIntoView(page, retentionHeading, 'Retention section');
-  }
+  // Retention block: download-only (no KPI on these). On monthly we skip
+  // entirely so the 4 combobox cycles + waits (~30s) don't happen.
+  if (!isMonthly) {
+    // Scroll retention section into view before interacting with its comboboxes
+    const retentionHeading = page.getByText('Retention', { exact: true }).first();
+    if (await retentionHeading.count()) {
+      await humanScrollIntoView(page, retentionHeading, 'Retention section');
+    }
 
-  for (const cohort of ['Weekly', 'Monthly']) {
-    for (const timeframe of ['Seven days', 'Thirty days']) {
-      try {
-        await setComboboxByText(page, /Weekly|Monthly/, cohort);
-        await waitAfterInput(page, `retention cohort ${cohort}`);
-        await setComboboxByText(page, /Seven days|Thirty days/, timeframe);
-        await waitAfterInput(page, `retention timeframe ${timeframe}`);
-        await downloadButton(page, 4, `engagement_retention_${slug(cohort)}_${slug(timeframe)}`, downloads, sd);
-      } catch (e) { logger.warn(`[engagement] Retention ${cohort}/${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
+    for (const cohort of ['Weekly', 'Monthly']) {
+      for (const timeframe of ['Seven days', 'Thirty days']) {
+        try {
+          await setComboboxByText(page, /Weekly|Monthly/, cohort);
+          await waitAfterInput(page, `retention cohort ${cohort}`);
+          await setComboboxByText(page, /Seven days|Thirty days/, timeframe);
+          await waitAfterInput(page, `retention timeframe ${timeframe}`);
+          await downloadButton(page, 4, `engagement_retention_${slug(cohort)}_${slug(timeframe)}`, downloads, sd);
+        } catch (e) { logger.warn(`[engagement] Retention ${cohort}/${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
+      }
     }
   }
 
@@ -733,8 +843,11 @@ export async function clickTab(page: Page, name: string): Promise<boolean> {
   const tab = page.getByRole('tab', { name, exact: true }).first();
   if (await tab.count() === 0) return false;
   await humanScrollIntoView(page, tab, `tab ${name}`);
+  assertNotCoolingDown();
   await tab.click().catch(() => undefined);
+  recordMetaAction('click');
   await waitAfterInput(page, `tab ${name}`);
+  assertNotCoolingDown();
   return true;
 }
 
@@ -750,12 +863,17 @@ export async function setComboboxByText(page: Page, currentPattern: RegExp, opti
 
   const target = page.getByRole('option', { name: option, exact: true }).first();
   if (await target.count()) {
+    assertNotCoolingDown();
     await target.click();
+    recordMetaAction('click');
   } else {
+    assertNotCoolingDown();
     await page.getByText(option, { exact: true }).last().click();
+    recordMetaAction('click');
   }
 
   await waitAfterInput(page, `select combobox option ${option}`);
+  assertNotCoolingDown();
 }
 
 /**
@@ -928,6 +1046,7 @@ async function downloadAllVisible(page: Page, prefix: string, downloads: CsvDown
 
 async function downloadButton(page: Page, index: number, label: string, downloads: CsvDownload[], snapshotDate?: string): Promise<void> {
   try {
+    assertNotCoolingDown();
     const button = page.locator('[role=button]:has-text("Download CSV")').nth(index);
     const count = await button.count();
     if (count === 0) {
@@ -937,10 +1056,13 @@ async function downloadButton(page: Page, index: number, label: string, download
     await humanScrollIntoView(page, button, `download ${label}`);
 
     const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+    assertNotCoolingDown();
     await button.click({ timeout: 10000 });
     recordMetaAction('download');
     await waitAfterInput(page, `download click ${label}`);
+    assertNotCoolingDown();
     const download = await downloadPromise;
+    assertNotCoolingDown();
     const filename = download.suggestedFilename();
     const filepath = path.join(getCsvCaptureDir(snapshotDate), `${label}__${sanitizeFilename(filename)}`);
 
@@ -954,6 +1076,7 @@ async function downloadButton(page: Page, index: number, label: string, download
       header: content.split(/\r?\n/).find(Boolean),
     });
   } catch (err) {
+    if (err instanceof RateLimitError) throw err;
     logger.warn(`[csv] Download failed for "${label}" (button #${index}): ${err instanceof Error ? err.message : err}`);
   }
 }
@@ -1099,7 +1222,9 @@ async function clickCalendarDay(page: Page, date: Date, label: string): Promise<
     for (const name of names) {
       const button = page.getByRole('button', { name, exact: true }).first();
       if (await button.count()) {
+        assertNotCoolingDown();
         await button.click({ timeout: 10_000 });
+        recordMetaAction('click');
         logger.debug(`[analytics] selected ${label} calendar date via aria label: ${name}`);
         return true;
       }
@@ -1131,6 +1256,7 @@ async function navigateCalendarToMonth(page: Page, target: Date): Promise<boolea
   if (!arrow) return false;
 
   await arrow.click({ timeout: 5_000 }).catch(() => undefined);
+  recordMetaAction('click');
   // Caller invokes us in a loop walking N months — each iter is click → click,
   // so enforce the ≥1s input-gap (was a flat 400ms = burst-clicking signature).
   await waitAfterInput(page, `calendar arrow ${direction}`);

@@ -9,6 +9,11 @@ export function mapFunnelCsv(
   downloads: CsvDownload[],
   attribution: FunnelAttribution = 'last-touch surface',
 ): PanelRawData {
+  // Monthly mode short-circuit. Funnel monthly is currently a no-op upstream
+  // in downloadFunnelCsvs (Phase 1.5 will add DOM totals scrape); guard here
+  // so the early-return doesn't trigger 9 misleading "expected CSV not found"
+  // warnings.
+  if (downloads.length === 0) return { attribution } as PanelRawData;
   const surfaces = rows(downloads, 'funnel_events_by_surface_totals', ['Surface', 'Reach', 'Clicks', 'Conversions']);
   const surfaceRates = rows(downloads, 'funnel_events_by_surface_conversion_rates', ['Surface', 'Reach to click rate', 'Click to conversion rate']);
   const reachTs = rows(downloads, 'funnel_time_series_reach');
@@ -94,6 +99,10 @@ export function mapFunnelCsv(
 }
 
 export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
+  // Monthly path passes 0 CSVs by design (Meta's monthly view returns
+  // aggregated CSVs that don't fit our per-day schema; KPIs come from DOM).
+  // Short-circuit to avoid emitting 9 "expected CSV ... not found" warnings.
+  if (downloads.length === 0) return {};
   const totalRevenue = rows(downloads, 'revenue_total_revenue', ['Date', 'Revenue (USD)']);
   const entitlements = rows(downloads, 'revenue_app_entitlements', ['Date', 'Entitlement Grant Count']);
   const addonRevenue = rows(downloads, 'revenue_addon_revenue_usd', ['Date', 'Revenue (USD)']);
@@ -175,6 +184,8 @@ export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
 }
 
 export function mapAddonContentCsv(downloads: CsvDownload[]): PanelRawData {
+  // Monthly mode short-circuit (see mapRevenueCsv for rationale).
+  if (downloads.length === 0) return {};
   const entitlements = rows(downloads, 'addon_time_series_entitlements');
   const firstRecurring = rows(downloads, 'addon_time_series_first_time_vs_recurring');
   const arpu = rows(downloads, 'addon_time_series_arpu');
@@ -220,6 +231,8 @@ export function mapAddonContentCsv(downloads: CsvDownload[]): PanelRawData {
 }
 
 export function mapEngagementCsv(downloads: CsvDownload[]): PanelRawData {
+  // Monthly mode short-circuit (see mapRevenueCsv for rationale).
+  if (downloads.length === 0) return {};
   const activeUsers = rows(downloads, 'engagement_active_users_daily', ['Date', 'Active users']);
   const newUsers = rows(downloads, 'engagement_growth_new_users_previous_30_days');
   const retained7d = rows(downloads, 'engagement_growth_retained_users_previous_7_days');

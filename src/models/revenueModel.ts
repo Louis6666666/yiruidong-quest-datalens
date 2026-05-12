@@ -4,14 +4,19 @@ import type { PanelRevenue, PanelRevenueInput } from '../types/panels';
 function serialize(input: Partial<PanelRevenueInput>): Record<string, any> {
   return {
     ...input,
+    // Scalar columns default to null when monthly mode (CSV-derived) doesn't
+    // populate them. better-sqlite3 named params reject `undefined`.
+    total_revenue: input.total_revenue ?? null,
+    addon_revenue: input.addon_revenue ?? null,
+    total_entitlements: input.total_entitlements ?? null,
+    total_refunds: input.total_refunds ?? null,
+    app_sales_revenue: input.app_sales_revenue ?? null,
     ts_total_revenue: input.ts_total_revenue ? JSON.stringify(input.ts_total_revenue) : null,
     ts_entitlement_grants: input.ts_entitlement_grants ? JSON.stringify(input.ts_entitlement_grants) : null,
     ts_addon_revenue: input.ts_addon_revenue ? JSON.stringify(input.ts_addon_revenue) : null,
     ts_addon_entitlements: input.ts_addon_entitlements ? JSON.stringify(input.ts_addon_entitlements) : null,
     addon_items: input.addon_items ? JSON.stringify(input.addon_items) : null,
-    total_refunds: input.total_refunds ?? null,
     ts_refunds: input.ts_refunds ? JSON.stringify(input.ts_refunds) : null,
-    app_sales_revenue: input.app_sales_revenue ?? null,
     ts_app_sales_revenue: input.ts_app_sales_revenue ? JSON.stringify(input.ts_app_sales_revenue) : null,
     ts_copies_sold: input.ts_copies_sold ? JSON.stringify(input.ts_copies_sold) : null,
     ts_refunds_by_reason: input.ts_refunds_by_reason ? JSON.stringify(input.ts_refunds_by_reason) : null,

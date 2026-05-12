@@ -40,14 +40,26 @@ export function persistPanelData(result: PanelScrapeResult, runId: string): Pers
   }
 
   // Overview is the only panel that legitimately has no CSV downloads
-  // (it uses the dashboard JSON capture path). Every other panel must
-  // produce at least one non-empty CSV.
+  // (it uses the dashboard JSON capture path). For weekly mode every other
+  // panel must produce at least one non-empty CSV.
+  //
+  // Monthly mode (period_days >= 28) explicitly does NOT download CSVs —
+  // Meta's monthly view returns aggregated CSVs that don't fit the weekly
+  // per-day schema. A monthly row is valid if it carries at least one
+  // KPI card scraped from the DOM. See memory feedback_monthly_no_csv.md.
   if (result.panel !== 'overview') {
     const downloads = result.downloads ?? [];
     const hasContent = downloads.some(dl => (dl.content ?? '').trim().length > 0);
-    if (!hasContent) {
-      const msg = `${result.panel} produced ${downloads.length} CSVs, none with content — refusing to persist all-zero row`;
-      logger.warn(`[persist] ${msg} (product=${result.data.product_id} snapshot=${result.data.snapshot_date})`);
+    const periodDays = (result.data as any).period_days ?? 7;
+    const isMonthly = periodDays >= 28;
+    const kpisArr = (result.data as any).kpis;
+    const hasKpis = Array.isArray(kpisArr) && kpisArr.length > 0;
+    if (!hasContent && !(isMonthly && hasKpis)) {
+      const reason = isMonthly
+        ? `monthly row with 0 KPIs and 0 CSVs`
+        : `${downloads.length} CSVs, none with content`;
+      const msg = `${result.panel} produced ${reason} — refusing to persist all-zero row`;
+      logger.warn(`[persist] ${msg} (product=${result.data.product_id} snapshot=${result.data.snapshot_date} period_days=${periodDays})`);
       return { panel: result.panel, success: false, error: msg };
     }
   }

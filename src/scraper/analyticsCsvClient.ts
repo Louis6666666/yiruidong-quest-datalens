@@ -806,6 +806,37 @@ export async function setFunnelAttribution(
 ): Promise<boolean> {
   const label = attribution === 'event surface' ? 'Event surface' : 'Last-touch surface';
 
+  // Short-circuit 2026-05-12: if the combobox is already showing the target
+  // attribution, do nothing and return true. The "true" claim here is that
+  // the chart was last refreshed by whatever step ran before this call
+  // (page.goto, or in-page date switch via setAnalyticsDateRange — both
+  // fire chart-data graphql themselves). Without this short-circuit, the
+  // existing flow below would click an already-selected combobox option
+  // (a no-op), the graphql listener would never resolve, the SIGNAL_WAIT_CAP_MS
+  // timeout would pop, chartRefreshed would come back false, and
+  // downloadFunnelCsvs would refuse to download. This was the root cause
+  // of the "0 CSVs, none with content" persist-refused failures observed on
+  // the attribution-outer / date-inner full-backfill order (smoke run
+  // 19:34, ~10 funnel weeks failed in a row).
+  try {
+    const currentCombobox = page.locator('[role=combobox]:visible')
+      .filter({ hasText: /Last-touch surface|Event surface|Attribution/i })
+      .first();
+    if (await currentCombobox.count()) {
+      const currentText = ((await currentCombobox.textContent({ timeout: 2000 })) ?? '').trim();
+      if (currentText.includes(label)) {
+        logger.info(`[analytics] funnel attribution already on ${label}; skipping combobox click (trust prior step's graphql)`);
+        return true;
+      }
+    }
+  } catch (err) {
+    // Don't fail the whole scrape on a pre-check probe. Fall through to the
+    // existing click path; if attribution is already set there, that path
+    // will return false and downloadFunnelCsvs will skip — same behavior as
+    // before this short-circuit was added.
+    logger.warn(`[analytics] funnel attribution pre-check threw, falling through: ${err instanceof Error ? err.message : err}`);
+  }
+
   // Bug fixed 2026-04-30: this used to only call setComboboxByText, which
   // returns after a 1.5s wait — not enough for the chart's per-attribution
   // graphql query to land. Hitting Download then captured the previous

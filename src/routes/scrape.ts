@@ -614,4 +614,81 @@ router.post('/trigger', requireAuth, requireRole('operator'), async (_req: Reque
   res.json({ ok: true, message: 'Collection triggered' });
 });
 
+// ── Full-history backfill (panel-first, one product at a time) ─────────────
+
+import { runProductFullBackfill, planFullBackfill, readProgress } from '@workers/fullBackfill';
+
+/**
+ * POST /api/scrape/full-backfill
+ * Body: { productId: string, startDate: string (YYYY-MM-DD), dryRun?: boolean }
+ *
+ * Fires the full-history backfill orchestrator for one product. Returns
+ * immediately with the computed plan (number of weeks + months). If dryRun
+ * is true, no scrape is started.
+ */
+router.post('/full-backfill', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  const { productId, startDate, dryRun, maxRanges, forceRecollect } = req.body as {
+    productId?: string; startDate?: string; dryRun?: boolean; maxRanges?: number; forceRecollect?: boolean;
+  };
+  if (!productId || !startDate) {
+    res.status(400).json({ ok: false, error: 'productId and startDate are required' });
+    return;
+  }
+  if (!parseLocalDate(startDate)) {
+    res.status(400).json({ ok: false, error: 'startDate must be YYYY-MM-DD' });
+    return;
+  }
+  const product = ProductModel.findById(productId);
+  if (!product) {
+    res.status(404).json({ ok: false, error: `Product not found: ${productId}` });
+    return;
+  }
+
+  let plan;
+  try {
+    plan = planFullBackfill(startDate);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    return;
+  }
+
+  if (dryRun) {
+    res.json({ ok: true, dryRun: true, plan });
+    return;
+  }
+
+  const workerStatus = getScrapingWorkerStatus();
+  if (workerStatus.running) {
+    res.status(409).json({ ok: false, error: 'ScrapingWorker is already running another job', currentJob: workerStatus });
+    return;
+  }
+  const cd = getCooldownState();
+  if (cd.active) {
+    res.status(429).json({ ok: false, error: `Cooldown active: ${Math.round(cd.remainingMs / 60_000)}m remaining`, cooldown: cd });
+    return;
+  }
+
+  // Fire-and-forget. Backend logs + the progress file are the operator's
+  // observation channel; the HTTP request returns now.
+  runProductFullBackfill({ productId, startDate, maxRanges, forceRecollect }).catch(err => {
+    logger.error(`[fullBackfill] ${productId} crashed`, { err: String(err) });
+  });
+
+  res.json({ ok: true, started: true, plan, applied: { maxRanges: maxRanges ?? null, forceRecollect: !!forceRecollect } });
+});
+
+/**
+ * GET /api/scrape/full-backfill/:productId/progress
+ * Returns the latest progress file for a product's full-backfill run.
+ */
+router.get('/full-backfill/:productId/progress', requireAuth, (req: Request, res: Response) => {
+  const { productId } = req.params;
+  const progress = readProgress(productId);
+  if (!progress) {
+    res.status(404).json({ ok: false, error: 'No full-backfill progress for this product' });
+    return;
+  }
+  res.json({ ok: true, data: progress });
+});
+
 export default router;

@@ -115,6 +115,23 @@ export interface WorkerRunOptions {
    * when intentionally rebuilding the display layer from a fresh scrape.
    */
   forceRecollect?: boolean;
+  /**
+   * Skip the inter-task `humanPause` calls (between products, between
+   * panels, between weeks). Full-backfill mode opts in: a real human
+   * switching weeks within one open panel doesn't pause 4–8 seconds, and
+   * the per-input click cadence inside setAnalyticsDateRange already
+   * paces the underlying mouse events to physical-human speed. Cooldown
+   * after a 429 is a separate path and is unaffected.
+   */
+  skipInterTaskHumanPause?: boolean;
+  /**
+   * When true, runForProductDateRanges iterates the supplied dateRanges in
+   * the order given (no internal sort). Default false preserves the
+   * existing sort-by-startDate behavior for Hermes / scheduler callers.
+   * Used by full-backfill to interleave weeks of a month + that month
+   * before moving on to the next month.
+   */
+  preserveOrder?: boolean;
 }
 
 let activeRun: { startedAt: string; productIds?: string[]; dateRange?: AnalyticsDateRangeInput } | null = null;
@@ -199,7 +216,9 @@ export const ScrapingWorker = {
           // first product (the run itself is already a fresh user action).
           if (i > 0) {
             assertNotCoolingDown();
-            await humanPause('product', `→ ${product.name ?? product.id}`);
+            if (!options.skipInterTaskHumanPause) {
+              await humanPause('product', `→ ${product.name ?? product.id}`);
+            }
           }
           const rangesForProduct = options.productDateRanges?.find(p => p.productId === product.id)?.dateRanges;
           const runResult = rangesForProduct?.length
@@ -272,7 +291,9 @@ export const ScrapingWorker = {
           });
           break;
         }
-        await humanPause('panel', `${productId} → ${scraper.name}`);
+        if (!options.skipInterTaskHumanPause) {
+          await humanPause('panel', `${productId} → ${scraper.name}`);
+        }
       }
 
       const panelStart = Date.now();
@@ -380,7 +401,9 @@ export const ScrapingWorker = {
       return true;
     });
 
-    const orderedRanges = [...dateRanges].sort((a, b) => a.startDate.localeCompare(b.startDate));
+    const orderedRanges = options.preserveOrder
+      ? [...dateRanges]
+      : [...dateRanges].sort((a, b) => a.startDate.localeCompare(b.startDate));
     // panelHasData uses endDate as snapshot_date for the resume check. For
     // weekly ranges (Mon–Sun) the endDate is a Sunday; for monthly ranges
     // (1st–last) the endDate is the month-end (any day of week). Both work
@@ -434,39 +457,70 @@ export const ScrapingWorker = {
           });
           break;
         }
-        await humanPause('panel', `${productId} → ${scraper.name}`);
+        if (!options.skipInterTaskHumanPause) {
+          await humanPause('panel', `${productId} → ${scraper.name}`);
+        }
       }
 
-      for (let rangeIdx = 0; rangeIdx < orderedRanges.length; rangeIdx += 1) {
-        const dateRange = orderedRanges[rangeIdx];
+      // Build per-panel scrape unit list.
+      // Non-funnel: one unit per date range.
+      // Funnel:     attribution-outer × date-inner. Switching funnel
+      //             attribution is page-state-level work (graphql refire,
+      //             chart re-render), so we treat it like a page change:
+      //             fix attribution, sweep all dates, then change attribution
+      //             once. This avoids the 2N attribution toggles per panel
+      //             that the previous order produced — those toggles were
+      //             the suspected cause of intermittent "0 CSVs" failures.
+      type ScrapeUnit = { dateRange: ProductDateRange; periodDays: number; funnelAttribution?: FunnelAttribution };
+      const computePeriodDays = (r: ProductDateRange): number => {
+        const start = new Date(`${r.startDate}T00:00:00`);
+        const end = new Date(`${r.endDate}T00:00:00`);
+        return Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60_000)) + 1;
+      };
+      const buildUnits = (): ScrapeUnit[] => {
+        if (scraper.name !== 'funnel') {
+          return orderedRanges.map(r => ({ dateRange: r, periodDays: computePeriodDays(r) }));
+        }
+        const attribs: FunnelAttribution[] = options.funnelAttributions?.length
+          ? options.funnelAttributions
+          : ['event surface', 'last-touch surface'];
+        const out: ScrapeUnit[] = [];
+        for (const attribution of attribs) {
+          for (const r of orderedRanges) {
+            const periodDays = computePeriodDays(r);
+            // last-touch global floor — see analyticsCsvClient LAST_TOUCH_DATA_AVAILABLE_FROM.
+            if (attribution === 'last-touch surface' && r.endDate < '2025-12-01') continue;
+            // Monthly path inside analyticsCsvClient deliberately skips
+            // last-touch and returns 0 CSVs; surface that policy here so
+            // we don't emit a useless scrape unit per month.
+            if (attribution === 'last-touch surface' && periodDays >= 28) continue;
+            out.push({ dateRange: r, periodDays, funnelAttribution: attribution });
+          }
+        }
+        return out;
+      };
+      const units: ScrapeUnit[] = buildUnits();
+
+      for (let unitIdx = 0; unitIdx < units.length; unitIdx += 1) {
+        const unit = units[unitIdx];
+        const { dateRange, periodDays: expectedPeriodDays, funnelAttribution } = unit;
+        const unitLabel = funnelAttribution
+          ? `${dateRange.startDate}..${dateRange.endDate} (${funnelAttribution})`
+          : `${dateRange.startDate}..${dateRange.endDate}`;
 
         updateProgress({
           week: { startDate: dateRange.startDate, endDate: dateRange.endDate },
-          week_progress: `${rangeIdx + 1}/${orderedRanges.length}`,
+          week_progress: `${unitIdx + 1}/${units.length}`,
         });
 
         // Resume: skip panel-weeks already in the DB so a tick that crashed
-        // mid-batch doesn't redo work. snapshot_date is the Sunday end date.
-        // For funnel we pass the requested attributions so a week that has
-        // only event-surface (and is being asked for both) gets re-scraped
-        // for the missing last-touch — the previous "any attribution
-        // sufficient" check would skip it forever.
-        const resumeAttributions = scraper.name === 'funnel'
-          ? (options.funnelAttributions?.length
-              ? options.funnelAttributions
-              : (['last-touch surface', 'event surface'] as FunnelAttribution[]))
-          : undefined;
-        // period_days is what distinguishes a weekly snapshot (7) from a
-        // monthly one (28..31) on the same snapshot_date — necessary for the
-        // resume gate when month-end happens to fall on a Sunday (rare but
-        // real, e.g., 2025-08-31, 2025-11-30).
-        const expectedPeriodDays = (() => {
-          const start = new Date(`${dateRange.startDate}T00:00:00`);
-          const end = new Date(`${dateRange.endDate}T00:00:00`);
-          return Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60_000)) + 1;
-        })();
+        // mid-batch doesn't redo work. snapshot_date is the Sunday end date
+        // (or month-end for monthly). For funnel we resume per attribution
+        // — a week that has only event-surface gets re-scraped for the
+        // missing last-touch on the next pass.
+        const resumeAttributions = funnelAttribution ? [funnelAttribution] : undefined;
         if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate, expectedPeriodDays, resumeAttributions)) {
-          logger.info(`[${productId}] Skipping ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} — already persisted (resume)`);
+          logger.info(`[${productId}] Skipping ${scraper.name} ${unitLabel} — already persisted (resume)`);
           panelResults.push({
             panel: scraper.name,
             success: true,
@@ -497,11 +551,11 @@ export const ScrapingWorker = {
           logger.info(`[${productId}] Auth re-validated mid-run via DB cache (loggedIn=true, expires_at=${session.expires_at ?? 'n/a'})`);
         }
 
-        if (rangeIdx > 0) {
+        if (unitIdx > 0) {
           try {
             assertNotCoolingDown();
           } catch (err) {
-            logger.warn(`[${productId}] Cooldown engaged before week switch; halting ${scraper.name}`);
+            logger.warn(`[${productId}] Cooldown engaged before unit switch; halting ${scraper.name}`);
             panelResults.push({
               panel: scraper.name,
               success: false,
@@ -510,47 +564,42 @@ export const ScrapingWorker = {
             });
             break;
           }
-          await humanPause('week', `${productId} → ${scraper.name} → ${dateRange.startDate}..${dateRange.endDate}`);
+          if (!options.skipInterTaskHumanPause) {
+            await humanPause('week', `${productId} → ${scraper.name} → ${unitLabel}`);
+          }
         }
 
-        const weekStart = Date.now();
+        const unitStart = Date.now();
         try {
-          logger.info(`[${productId}] Scraping panel/week: ${scraper.name} ${dateRange.startDate}..${dateRange.endDate}`);
-          const rangeOptions = { ...options, dateRange };
-          const results = scraper.name === 'funnel'
-            ? await this.scrapeFunnelAttributions(page, product, scraper, rangeOptions)
-            : [await scraper.scrape(page, product, { dateRange })];
+          logger.info(`[${productId}] Scraping panel/week: ${scraper.name} ${unitLabel}`);
+          const scrapeOptions: { dateRange: ProductDateRange; funnelAttribution?: FunnelAttribution } = { dateRange };
+          if (funnelAttribution) scrapeOptions.funnelAttribution = funnelAttribution;
+          const result = await scraper.scrape(page, product, scrapeOptions);
 
-          // Persist before logging "successful" — same propagation logic as
-          // the simple-mode path above. Without this, recordSuccess fires for
-          // a week where every panel persistence refused (empty-CSV guard).
-          for (const result of results) {
-            if (!result.success || !result.data) continue;
+          if (result.success && result.data) {
             const persisted = persistPanelData(result, run.id);
             if (!persisted.success) {
-              logger.warn(`[${productId}] Persist refused for ${scraper.name} ${dateRange.endDate}`, { err: persisted.error });
+              logger.warn(`[${productId}] Persist refused for ${scraper.name} ${dateRange.endDate}${funnelAttribution ? ` (${funnelAttribution})` : ''}`, { err: persisted.error });
               result.success = false;
               result.error = persisted.error || 'persist refused';
             }
           }
-          const weekDuration = Date.now() - weekStart;
-          logger.info(`[${productId}] Completed panel/week: ${scraper.name} ${dateRange.startDate}..${dateRange.endDate} in ${weekDuration}ms (${results.filter(r => r.success).length}/${results.length} successful results)`);
-          panelResults.push(...results);
+          const unitDuration = Date.now() - unitStart;
+          logger.info(`[${productId}] Completed panel/week: ${scraper.name} ${unitLabel} in ${unitDuration}ms (success=${result.success})`);
+          panelResults.push(result);
 
-          // recordSuccess only fires on at-least-one-actual-persist — was
-          // previously tied to scrape success, which mis-represented runs
-          // where scrape returned but persister refused (0 CSV weeks).
-          if (results.some(r => r.success)) {
+          if (result.success) {
             recordSuccess(scraper.name, dateRange.endDate);
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          logger.error(`[${productId}] Panel ${scraper.name} failed for ${dateRange.startDate}..${dateRange.endDate}`, { msg });
+          logger.error(`[${productId}] Panel ${scraper.name} failed for ${unitLabel}`, { msg });
           await pauseOnErrorIfEnabled({
             reason: 'panel/week scrape failed (monthly path)',
             productId,
             productName: product.name,
             panel: scraper.name,
+            attribution: funnelAttribution,
             startDate: dateRange.startDate,
             endDate: dateRange.endDate,
             periodDays: expectedPeriodDays,
@@ -561,7 +610,7 @@ export const ScrapingWorker = {
             panel: scraper.name,
             success: false,
             error: msg,
-            duration_ms: Date.now() - weekStart,
+            duration_ms: Date.now() - unitStart,
           });
           recordError(scraper.name, dateRange.endDate, msg);
 

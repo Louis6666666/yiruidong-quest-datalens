@@ -28,18 +28,21 @@ import { persistPanelData } from './persister';
 import { isPanelAllowed } from './productPanelMatrix';
 import { assertNotCoolingDown, assertNotInProtectedRecovery, humanPause, setCooldown } from '@scraper/pacing';
 import { RateLimitError } from '@scraper/rateLimit';
+import { pauseOnErrorIfEnabled } from '@scraper/debugPause';
 import { updateProgress, recordSuccess, recordError, resetProgress } from './backfillProgress';
 import type { PanelScrapeResult, ProductScrapeResult } from './types';
 import type { PanelName, Product } from '../types/panels';
 import { getAnalyticsDateRange, type AnalyticsDateRangeInput, type FunnelAttribution } from '@scraper/analyticsCsvClient';
 
 /**
- * Meta only emits real funnel last-touch attribution data from 2025-11-11
- * onward. Earlier weeks return a last-30-days fallback that pollutes the DB
- * (see project_funnel_page_broken.md / 2026-04-29 postmortem). Skip the
- * last-touch download for any snapshot_date before this cutoff.
+ * Global last-touch floor: only fetch last-touch attribution for weeks
+ * whose snapshot_date is on/after 2025-12-01. Earlier dates either return
+ * a last-30-days fallback (pre-2025-11-11) or asymmetric per-product
+ * partial data through the 2025-11 transitional window — both pollute the
+ * DB. Operator policy 2026-05-12: keep one clean global floor instead of
+ * per-product first-available tracking.
  */
-const LAST_TOUCH_DATA_AVAILABLE_FROM = '2025-11-11';
+const LAST_TOUCH_DATA_AVAILABLE_FROM = '2025-12-01';
 import type { ProductDateRange } from '../scripts/backfillPlanner';
 
 /**
@@ -296,6 +299,16 @@ export const ScrapingWorker = {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error(`[${productId}] Panel ${scraper.name} failed`, { msg });
+        await pauseOnErrorIfEnabled({
+          reason: 'panel scrape failed (weekly path)',
+          productId,
+          productName: product.name,
+          panel: scraper.name,
+          startDate: options.dateRange?.startDate,
+          endDate: options.dateRange?.endDate,
+          errorMessage: msg,
+          pageUrl: page.url(),
+        });
         panelResults.push({
           panel: scraper.name,
           success: false,
@@ -533,6 +546,17 @@ export const ScrapingWorker = {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           logger.error(`[${productId}] Panel ${scraper.name} failed for ${dateRange.startDate}..${dateRange.endDate}`, { msg });
+          await pauseOnErrorIfEnabled({
+            reason: 'panel/week scrape failed (monthly path)',
+            productId,
+            productName: product.name,
+            panel: scraper.name,
+            startDate: dateRange.startDate,
+            endDate: dateRange.endDate,
+            periodDays: expectedPeriodDays,
+            errorMessage: msg,
+            pageUrl: page.url(),
+          });
           panelResults.push({
             panel: scraper.name,
             success: false,

@@ -31,6 +31,11 @@ export const env = {
   SCRAPER_START_DATE: optional('SCRAPER_START_DATE'),
   SCRAPER_END_DATE: optional('SCRAPER_END_DATE'),
   SCRAPER_CAPTURE_DIAGNOSTICS: optional('SCRAPER_CAPTURE_DIAGNOSTICS', 'true') === 'true',
+  // When true, the per-panel/week catch in scrapingWorker writes data/.debug-pause
+  // and blocks until the file is deleted — letting an operator inspect the open
+  // browser at the exact moment of failure. Default false so production runs
+  // are unaffected.
+  SCRAPER_DEBUG_PAUSE_ON_ERROR: optional('SCRAPER_DEBUG_PAUSE_ON_ERROR', 'false') === 'true',
   META_DASHBOARD_BASE_URL: optional('META_DASHBOARD_BASE_URL', 'https://dashboard.oculus.com'),
   META_DASHBOARD_PRODUCT_PATH_TEMPLATE: optional(
     'META_DASHBOARD_PRODUCT_PATH_TEMPLATE',

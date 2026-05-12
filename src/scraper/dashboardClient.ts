@@ -3,6 +3,7 @@ import path from 'path';
 import type { Page, Response } from 'playwright';
 import { env } from '@config/env';
 import { logger } from '@config/logger';
+import { recordMetaAction } from './pacing';
 import type { PanelName, Product } from '../types/panels';
 
 const PANEL_PATHS: Record<PanelName, string> = {
@@ -166,6 +167,7 @@ async function navigateToFirstReachablePanelUrl(page: Page, urls: string[]): Pro
         waitUntil: 'domcontentloaded',
         timeout: env.SCRAPER_TIMEOUT_MS,
       });
+      recordMetaAction('goto');
 
       if (!isNavigationFailurePage(page.url())) {
         return;

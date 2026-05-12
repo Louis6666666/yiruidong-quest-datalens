@@ -149,6 +149,20 @@ function readCooldownHistory(): CooldownEvent[] {
   }
 }
 
+function getPersistedActiveCooldown(): { until: number; remainingMs: number; reason?: string } | null {
+  const now = Date.now();
+  let active: { until: number; remainingMs: number; reason?: string } | null = null;
+  for (const event of readCooldownHistory()) {
+    if (!event || typeof event.at !== 'number' || typeof event.durationMs !== 'number') continue;
+    const until = event.at + event.durationMs;
+    if (until <= now) continue;
+    if (!active || until > active.until) {
+      active = { until, remainingMs: until - now, reason: event.reason };
+    }
+  }
+  return active;
+}
+
 /**
  * How many cooldown events fired in the last `windowMs` window.
  * Reads from the persistent history so it survives server restarts —
@@ -190,7 +204,13 @@ export function clearCooldown(): void {
 
 export function getCooldownState(): { active: boolean; until: number; remainingMs: number; reason?: string } {
   const remainingMs = Math.max(0, cooldownUntil - Date.now());
-  return { active: remainingMs > 0, until: cooldownUntil, remainingMs, reason: cooldownReason };
+  const memoryState = { active: remainingMs > 0, until: cooldownUntil, remainingMs, reason: cooldownReason };
+  const persisted = getPersistedActiveCooldown();
+  if (!persisted) return memoryState;
+  if (!memoryState.active || persisted.until > memoryState.until) {
+    return { active: true, until: persisted.until, remainingMs: persisted.remainingMs, reason: persisted.reason };
+  }
+  return memoryState;
 }
 
 /**

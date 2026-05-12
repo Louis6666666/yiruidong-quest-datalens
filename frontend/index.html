@@ -239,6 +239,11 @@
 
     <!-- Lifetime Totals (hidden for free_referral — merged into KPI summary row) -->
     <div id="overview-lifetime-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <!-- Lifetime Total Revenue = app_sales + addon (paid only; computed → amber) -->
+      <div class="stat-card p-4 paid-only hidden">
+        <div class="text-xs text-gray-500 mb-1">Lifetime Total Revenue</div>
+        <div class="text-2xl font-bold text-amber-400" id="kpi-lifetime-total-revenue">—</div>
+      </div>
       <div class="stat-card p-4 paid-only hidden">
         <div class="text-xs text-gray-500 mb-1">Lifetime App Sales Revenue</div>
         <div class="text-2xl font-bold text-white" id="kpi-lifetime-app-sales">—</div>
@@ -270,6 +275,7 @@
       <div class="card p-4 paid-only hidden" id="chart-card-overview-app-sales">
         <div class="flex justify-between items-start mb-3">
           <div class="text-sm font-semibold text-gray-300">App Sales Revenue</div>
+          <div class="text-lg font-bold text-green-400" id="kpi-period-app-sales">—</div>
         </div>
         <div class="chart-container" id="chart-overview-app-sales"></div>
       </div>
@@ -285,6 +291,7 @@
       <div class="card p-4 paid-only hidden" id="chart-card-overview-copies-sold">
         <div class="flex justify-between items-start mb-3">
           <div class="text-sm font-semibold text-gray-300">Copies Sold</div>
+          <div class="text-lg font-bold text-blue-400" id="kpi-period-copies-sold">—</div>
         </div>
         <div class="chart-container" id="chart-overview-copies-sold"></div>
       </div>
@@ -377,15 +384,18 @@
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
           <div class="text-sm font-semibold text-gray-300">Time series</div>
-          <div class="flex gap-1">
-            <button onclick="switchCardTab('funnel-ts','reach')" data-cardtab="funnel-ts-reach"
-              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Reach</button>
-            <button onclick="switchCardTab('funnel-ts','clicks')" data-cardtab="funnel-ts-clicks"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Clicks</button>
-            <button onclick="switchCardTab('funnel-ts','conv')" data-cardtab="funnel-ts-conv"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Conversions</button>
-            <button onclick="switchCardTab('funnel-ts','wishlist')" data-cardtab="funnel-ts-wishlist"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Wishlist</button>
+          <div class="flex items-center gap-2">
+            <div class="text-base font-bold text-white" id="kpi-card-funnel-ts">—</div>
+            <div class="flex gap-1">
+              <button onclick="switchCardTab('funnel-ts','reach')" data-cardtab="funnel-ts-reach"
+                class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Reach</button>
+              <button onclick="switchCardTab('funnel-ts','clicks')" data-cardtab="funnel-ts-clicks"
+                class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Clicks</button>
+              <button onclick="switchCardTab('funnel-ts','conv')" data-cardtab="funnel-ts-conv"
+                class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Conversions</button>
+              <button onclick="switchCardTab('funnel-ts','wishlist')" data-cardtab="funnel-ts-wishlist"
+                class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Wishlist</button>
+            </div>
           </div>
         </div>
         <div id="funnel-ts-reach" class="card-tab-content"><div class="chart-container" id="chart-ts-reach"></div></div>
@@ -398,7 +408,10 @@
     <!-- Row: Conversion time series -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Funnel Steps from Unique Clicks</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Funnel Steps from Unique Clicks</div>
+          <div class="text-lg font-bold text-green-400" id="kpi-card-funnel-click-conv">—</div>
+        </div>
         <div class="chart-container" id="chart-conv-ts-clicks"></div>
       </div>
       <div class="card p-4">
@@ -430,7 +443,10 @@
     <!-- Wishlist time series -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Wishlist time series</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Wishlist time series</div>
+          <div class="text-lg font-bold text-green-400" id="kpi-card-funnel-wl-add">—</div>
+        </div>
         <div class="chart-container" id="chart-wishlist-ts"></div>
       </div>
     </div>
@@ -444,17 +460,23 @@
     <!-- Row 1: Total revenue | Add-on content revenue (2 tabs) -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Total revenue</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Total revenue</div>
+          <div class="text-lg font-bold text-green-400" id="kpi-card-rev-total">—</div>
+        </div>
         <div class="chart-container" id="chart-daily-revenue"></div>
       </div>
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
           <div class="text-sm font-semibold text-gray-300">Add-on content revenue</div>
-          <div class="flex gap-1">
-            <button onclick="switchCardTab('rev-addon','usd')" data-cardtab="rev-addon-usd"
-              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Revenue (USD)</button>
-            <button onclick="switchCardTab('rev-addon','ent')" data-cardtab="rev-addon-ent"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
+          <div class="flex items-center gap-2">
+            <div class="text-base font-bold text-green-400" id="kpi-card-rev-addon">—</div>
+            <div class="flex gap-1">
+              <button onclick="switchCardTab('rev-addon','usd')" data-cardtab="rev-addon-usd"
+                class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Revenue (USD)</button>
+              <button onclick="switchCardTab('rev-addon','ent')" data-cardtab="rev-addon-ent"
+                class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
+            </div>
           </div>
         </div>
         <div id="rev-addon-usd" class="card-tab-content"><div class="chart-container" id="chart-addon-revenue"></div></div>
@@ -465,11 +487,17 @@
     <!-- Paid: App sales revenue + Copies sold (hidden for free_iap) -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only hidden">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">App Sales Revenue</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">App Sales Revenue</div>
+          <div class="text-lg font-bold text-green-400" id="kpi-card-rev-app-sales">—</div>
+        </div>
         <div class="chart-container" id="chart-rev-app-sales"></div>
       </div>
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Copies Sold</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Copies Sold</div>
+          <div class="text-lg font-bold text-blue-400" id="kpi-card-rev-copies">—</div>
+        </div>
         <div class="chart-container" id="chart-rev-copies-sold"></div>
       </div>
     </div>
@@ -477,7 +505,10 @@
     <!-- Row 2: App entitlements (grant table) | Revenue by item table -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">App entitlements</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">App entitlements</div>
+          <div class="text-lg font-bold text-blue-400" id="kpi-card-rev-entitlements">—</div>
+        </div>
         <div class="chart-container" id="chart-app-entitlements"></div>
       </div>
       <div class="card p-4" style="min-height:336px">
@@ -489,7 +520,10 @@
     <!-- Paid: Refunds + Refunds by reason (hidden for free_iap) -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only hidden">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Refunds</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Refunds</div>
+          <div class="text-lg font-bold text-red-400" id="kpi-card-rev-refunds">—</div>
+        </div>
         <div class="chart-container" id="chart-rev-refunds"></div>
       </div>
       <div class="card p-4" style="min-height:336px">
@@ -507,23 +541,29 @@
     <!-- Row 1: Active users | Growth accounting -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Active users</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Active users</div>
+          <div class="text-lg font-bold text-blue-400" id="kpi-card-eng-dau">—</div>
+        </div>
         <div class="chart-container" id="chart-dau"></div>
       </div>
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
           <div class="text-sm font-semibold text-gray-300">Growth accounting</div>
-          <div class="flex gap-1 flex-wrap">
-            <button onclick="switchCardTab('eng-growth','new')" data-cardtab="eng-growth-new"
-              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">New users</button>
-            <button onclick="switchCardTab('eng-growth','ret7')" data-cardtab="eng-growth-ret7"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Retained 7d</button>
-            <button onclick="switchCardTab('eng-growth','ret30')" data-cardtab="eng-growth-ret30"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Retained 30d</button>
-            <button onclick="switchCardTab('eng-growth','res7')" data-cardtab="eng-growth-res7"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Resurrected 7d</button>
-            <button onclick="switchCardTab('eng-growth','res30')" data-cardtab="eng-growth-res30"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Resurrected 30d</button>
+          <div class="flex items-center gap-2">
+            <div class="text-base font-bold text-green-400" id="kpi-card-eng-growth">—</div>
+            <div class="flex gap-1 flex-wrap">
+              <button onclick="switchCardTab('eng-growth','new')" data-cardtab="eng-growth-new"
+                class="tab-active px-2 py-1 rounded-md text-xs font-semibold transition-all" title="New users">New</button>
+              <button onclick="switchCardTab('eng-growth','ret7')" data-cardtab="eng-growth-ret7"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="Retained 7d">Ret 7d</button>
+              <button onclick="switchCardTab('eng-growth','ret30')" data-cardtab="eng-growth-ret30"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="Retained 30d">Ret 30d</button>
+              <button onclick="switchCardTab('eng-growth','res7')" data-cardtab="eng-growth-res7"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="Resurrected 7d">Res 7d</button>
+              <button onclick="switchCardTab('eng-growth','res30')" data-cardtab="eng-growth-res30"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="Resurrected 30d">Res 30d</button>
+            </div>
           </div>
         </div>
         <div id="eng-growth-new" class="card-tab-content"><div class="chart-container" id="chart-growth-new"></div></div>
@@ -537,11 +577,17 @@
     <!-- Row 3: Avg time per user | Avg time per session -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Average time spent per user</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Average time spent per user</div>
+          <div class="text-lg font-bold text-purple-400" id="kpi-card-eng-time-user">—</div>
+        </div>
         <div class="chart-container" id="chart-time-per-user"></div>
       </div>
       <div class="card p-4">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Average time spent per session</div>
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Average time spent per session</div>
+          <div class="text-lg font-bold text-orange-400" id="kpi-card-eng-time-session">—</div>
+        </div>
         <div class="chart-container" id="chart-time-per-session"></div>
       </div>
     </div>
@@ -571,17 +617,20 @@
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
           <div class="text-sm font-semibold text-gray-300">Add-on content time series</div>
-          <div class="flex gap-1 flex-wrap">
-            <button onclick="switchCardTab('addon-ts','ent')" data-cardtab="addon-ts-ent"
-              class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
-            <button onclick="switchCardTab('addon-ts','bundles')" data-cardtab="addon-ts-bundles"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Bundles</button>
-            <button onclick="switchCardTab('addon-ts','ftrecur')" data-cardtab="addon-ts-ftrecur"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">First-time vs recurring</button>
-            <button onclick="switchCardTab('addon-ts','arpu')" data-cardtab="addon-ts-arpu"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">ARPU</button>
-            <button onclick="switchCardTab('addon-ts','arppu')" data-cardtab="addon-ts-arppu"
-              class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">ARPPU</button>
+          <div class="flex items-center gap-2">
+            <div class="text-base font-bold text-orange-400" id="kpi-card-addon-ts">—</div>
+            <div class="flex gap-1 flex-wrap">
+              <button onclick="switchCardTab('addon-ts','ent')" data-cardtab="addon-ts-ent"
+                class="tab-active px-2 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
+              <button onclick="switchCardTab('addon-ts','bundles')" data-cardtab="addon-ts-bundles"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">Bundles</button>
+              <button onclick="switchCardTab('addon-ts','ftrecur')" data-cardtab="addon-ts-ftrecur"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="First-time vs recurring">First-time</button>
+              <button onclick="switchCardTab('addon-ts','arpu')" data-cardtab="addon-ts-arpu"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">ARPU</button>
+              <button onclick="switchCardTab('addon-ts','arppu')" data-cardtab="addon-ts-arppu"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">ARPPU</button>
+            </div>
           </div>
         </div>
         <div id="addon-ts-ent" class="card-tab-content"><div class="chart-container" id="chart-addon-entitlements"></div></div>
@@ -1206,7 +1255,11 @@ function fmt(n) {
 }
 function fmtUSD(n) {
   if (n == null) return '—';
-  return '$' + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return '$' + n.toFixed(1).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+function fmtUSDInt(n) {
+  if (n == null) return '—';
+  return '$' + Math.round(n).toLocaleString('en-US');
 }
 function fmtPct(n) {
   if (n == null) return '—';
@@ -1216,8 +1269,97 @@ function fmtMin(n) {
   if (n == null) return '—';
   return n.toFixed(1) + ' min';
 }
+/** Pass full ISO date through; charts handle their own short rendering with year-awareness. */
 function shortDate(d) {
-  return d ? d.slice(5) : ''; // "04-06"
+  return d || '';
+}
+
+/**
+ * Build a 2-axis x-axis spec for echarts category axes whose data is full
+ * ISO `YYYY-MM-DD`. Returns:
+ *   - `xAxis`: single axis when single-year (MM-DD only); two stacked
+ *     axes when multi-year — top axis = rotated MM-DD (date style),
+ *     bottom axis = horizontal bold YYYY only at year boundary ticks.
+ *   - `extraGridBottom`: pixels to add to grid.bottom to make room for
+ *     the year axis.
+ *   - `dataZoomXIndex`: array of xAxisIndex values that dataZoom should
+ *     control (so the zoom drags both axes together when multi-year).
+ *
+ * Year-boundary detection runs once at build time over the input dates
+ * (not via stateful formatter), so the year label is positioned by index
+ * regardless of echarts' tick iteration order.
+ */
+function buildDateXAxes(isoDates, adaptAxisLabel) {
+  const baseAxis = {
+    type: 'category',
+    data: isoDates,
+    axisLine: { lineStyle: { color: '#2a2d3e' } },
+    splitLine: { lineStyle: { color: '#1e2235' } },
+  };
+  if (!isoDates || !isoDates.length) {
+    return { xAxis: { ...baseAxis, axisLabel: { color: '#64748b', fontSize: 11, ...adaptAxisLabel } }, extraGridBottom: 0, dataZoomXIndex: [0] };
+  }
+  const years = new Set();
+  for (const d of isoDates) if (typeof d === 'string' && d.length >= 4) years.add(d.slice(0, 4));
+  const multiYear = years.size > 1;
+  const mdOnly = v => (typeof v === 'string' && v.length >= 10 ? v.slice(5) : v);
+  if (!multiYear) {
+    return {
+      xAxis: { ...baseAxis, axisLabel: { color: '#64748b', fontSize: 11, ...adaptAxisLabel, formatter: mdOnly } },
+      extraGridBottom: 0,
+      dataZoomXIndex: [0],
+    };
+  }
+  // Multi-year: precompute which indices get a year label.
+  const yearByIndex = new Array(isoDates.length).fill('');
+  let prev = null;
+  for (let i = 0; i < isoDates.length; i++) {
+    const d = isoDates[i];
+    if (typeof d !== 'string' || d.length < 4) continue;
+    const yr = d.slice(0, 4);
+    if (yr !== prev) { yearByIndex[i] = yr; prev = yr; }
+  }
+  const yearFmt = (_v, idx) => yearByIndex[idx] || '';
+  // Echarts axisLabel `rotate` defaults to 0 if missing, which is what we
+  // want for the year axis. Strip rotate/interval from adapt so they only
+  // affect the date axis.
+  const { rotate: _r, interval: _i, ...adaptRest } = adaptAxisLabel || {};
+  return {
+    xAxis: [
+      { ...baseAxis, axisLabel: { color: '#64748b', fontSize: 11, ...adaptAxisLabel, formatter: mdOnly } },
+      {
+        type: 'category',
+        data: isoDates,
+        position: 'bottom',
+        offset: 28,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: {
+          ...adaptRest,
+          interval: 0,
+          rotate: 0,
+          margin: 6,
+          color: '#e2e8f0',
+          fontSize: 12,
+          fontWeight: 'bold',
+          formatter: yearFmt,
+        },
+      },
+    ],
+    extraGridBottom: 24,
+    dataZoomXIndex: [0, 1],
+  };
+}
+
+/** Tooltip formatter that prefixes the date and renders each series value via valueFmt. */
+function dateTooltipFormatter(valueFmt) {
+  return params => {
+    if (!Array.isArray(params) || !params.length) return '';
+    const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
+    const body = params.map(s => `${s.marker}${s.seriesName ?? ''}: <b>${valueFmt ? valueFmt(s.value) : (s.value ?? '—')}</b>`).join('<br/>');
+    return head + body;
+  };
 }
 
 /** Find a KPI by label from the kpis array */
@@ -1318,14 +1460,17 @@ function baseChart(id) {
 
 function lineOpts(dates, series) {
   const adapt = adaptiveChart(dates.length);
+  const xa = buildDateXAxes(dates, adapt.axisLabel);
+  const dz = adapt.dataZoom && adapt.dataZoom.length
+    ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
   return {
     backgroundColor: 'transparent',
-    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis' },
+    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: dateTooltipFormatter() },
     legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
-    xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom + xa.extraGridBottom },
+    xAxis: xa.xAxis,
     yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
-    dataZoom: adapt.dataZoom,
+    dataZoom: dz,
     series: series.map((s, i) => ({
       name: s.name,
       type: 'line',
@@ -1343,14 +1488,17 @@ function lineOpts(dates, series) {
 
 function barOpts(categories, series) {
   const adapt = adaptiveChart(categories.length);
+  const xa = buildDateXAxes(categories, adapt.axisLabel);
+  const dz = adapt.dataZoom && adapt.dataZoom.length
+    ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
   return {
     backgroundColor: 'transparent',
-    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: dateTooltipFormatter() },
     legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
-    xAxis: { type: 'category', data: categories, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom + xa.extraGridBottom },
+    xAxis: xa.xAxis,
     yAxis: { type: 'value', ...CHART_OPTS.axisStyle },
-    dataZoom: adapt.dataZoom,
+    dataZoom: dz,
     series: series.map((s, i) => ({
       name: s.name,
       type: 'bar',
@@ -1367,7 +1515,7 @@ function renderOverview() {
   if (!o) return;
 
   // ── Lifetime totals (top row) ──
-  document.getElementById('kpi-lifetime-addon-revenue').textContent = fmtUSD(o.lifetime_addon_revenue);
+  document.getElementById('kpi-lifetime-addon-revenue').textContent = fmtUSDInt(o.lifetime_addon_revenue);
   document.getElementById('kpi-lifetime-active-users').textContent = fmt(o.lifetime_active_users);
   document.getElementById('kpi-lifetime-installs').textContent = fmt(o.lifetime_installs);
 
@@ -1412,6 +1560,12 @@ function renderOverview() {
   document.getElementById('kpi-period-addon-revenue').textContent = o.period_addon_revenue != null ? fmtUSD(o.period_addon_revenue) : '—';
   document.getElementById('kpi-period-installs').textContent = o.period_installs != null ? fmt(o.period_installs) : '—';
   document.getElementById('kpi-period-active-users').textContent = o.period_active_users != null ? fmt(o.period_active_users) : '—';
+  // App Sales / Copies have no overview-side period scalars; reuse the scraped
+  // Revenue-panel KPIs so the badge mirrors the platform's own header.
+  const appSalesEl = document.getElementById('kpi-period-app-sales');
+  if (appSalesEl) appSalesEl.textContent = kpiDisplayValue(getKpi(revKpis, 'revenue_app_sales_revenue')) || '—';
+  const copiesEl = document.getElementById('kpi-period-copies-sold');
+  if (copiesEl) copiesEl.textContent = kpiDisplayValue(getKpi(revKpis, 'revenue_copies_sold')) || '—';
   document.getElementById('kpi-avg-time').textContent = o.avg_time_spent_minutes != null ? o.avg_time_spent_minutes.toFixed(1) + ' min' : '—';
 
   // ── Toggle paid-only and has-revenue sections ──
@@ -1428,7 +1582,9 @@ function renderOverview() {
     if (isPaidProduct) {
       document.querySelectorAll('#panel-overview .paid-only').forEach(el => el.classList.remove('hidden'));
       document.getElementById('kpi-lifetime-copies-sold').textContent = fmt(o.lifetime_copies_sold);
-      document.getElementById('kpi-lifetime-app-sales').textContent = fmtUSD(o.lifetime_app_sales_revenue);
+      document.getElementById('kpi-lifetime-app-sales').textContent = fmtUSDInt(o.lifetime_app_sales_revenue);
+      const totalRev = (o.lifetime_app_sales_revenue || 0) + (o.lifetime_addon_revenue || 0);
+      document.getElementById('kpi-lifetime-total-revenue').textContent = fmtUSDInt(totalRev);
     } else {
       document.querySelectorAll('#panel-overview .paid-only').forEach(el => el.classList.add('hidden'));
     }
@@ -1546,6 +1702,8 @@ function switchCardTab(group, tab) {
     _pendingChartRenders[key]();
     delete _pendingChartRenders[key];
   }
+  // Update the in-card KPI badge to match the active tab.
+  applyTabKpi(group, tab);
   // Resize any existing charts
   if (target) {
     target.querySelectorAll('[id^="chart-"]').forEach(el => {
@@ -1555,6 +1713,24 @@ function switchCardTab(group, tab) {
   }
 }
 const _pendingChartRenders = {};
+
+/**
+ * Per-tab KPI badge values, keyed by `${group}-${tab}`. Render functions fill
+ * this map for each tab they support; switchCardTab and the initial render
+ * read from it to keep the badge in sync with the visible tab.
+ */
+const _tabKpiValues = {};
+function setTabKpi(group, tab, value) { _tabKpiValues[`${group}-${tab}`] = value || '—'; }
+function applyTabKpi(group, tab) {
+  const badgeEl = document.getElementById(`kpi-card-${group}`);
+  if (!badgeEl) return;
+  badgeEl.textContent = _tabKpiValues[`${group}-${tab}`] || '—';
+}
+function activeTab(group) {
+  const btn = document.querySelector(`[data-cardtab^="${group}-"].tab-active`);
+  if (!btn) return null;
+  return btn.getAttribute('data-cardtab').slice(group.length + 1);
+}
 
 // ── Funnel Panel ──────────────────────────
 function renderFunnel() {
@@ -1566,6 +1742,19 @@ function renderFunnel() {
   document.getElementById('kpi-clicks').textContent = fmt(f.clicks);
   document.getElementById('kpi-conversions').textContent = fmt(f.conversions);
   document.getElementById('kpi-wishlist-adds').textContent = fmt(f.wishlist_adds);
+
+  // ── In-card KPI badge (tab-aware) for the time-series card ──
+  setTabKpi('funnel-ts', 'reach', fmt(f.reach));
+  setTabKpi('funnel-ts', 'clicks', fmt(f.clicks));
+  setTabKpi('funnel-ts', 'conv', fmt(f.conversions));
+  setTabKpi('funnel-ts', 'wishlist', fmt(f.wishlist_adds));
+  applyTabKpi('funnel-ts', activeTab('funnel-ts') || 'reach');
+
+  // ── Conversion-rate + wishlist chart badges ──
+  document.getElementById('kpi-card-funnel-click-conv').textContent =
+    f.click_to_conversion_rate != null ? fmtPct(f.click_to_conversion_rate) : '—';
+  document.getElementById('kpi-card-funnel-wl-add').textContent =
+    f.wishlist_additions != null ? fmt(f.wishlist_additions) : '—';
 
   // ── Funnel by surface (preserve current selection) ──
   if (f.surface_totals && f.surface_totals.length) {
@@ -1613,14 +1802,17 @@ function renderFunnel() {
     const c = baseChart('chart-conv-ts-clicks');
     if (c) {
       const adapt = adaptiveChart(dates.length);
+      const xa = buildDateXAxes(dates, adapt.axisLabel);
+      const dz = adapt.dataZoom && adapt.dataZoom.length
+        ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
       c.setOption({
         backgroundColor: 'transparent',
-        tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
+        tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: dateTooltipFormatter(v => (v*100).toFixed(1)+'%') },
         legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-        grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
-        xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+        grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom + xa.extraGridBottom },
+        xAxis: xa.xAxis,
         yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
-        dataZoom: adapt.dataZoom,
+        dataZoom: dz,
         series: [
           { name: 'Click→Conversion', type: 'line', data: rows.map(r => r.click_to_conversion_rate), smooth: true, lineStyle: { color: '#22c55e', width: 2 }, itemStyle: { color: '#22c55e' }, areaStyle: { color: '#22c55e22' }, showSymbol: adapt.showSymbol },
           { name: 'Click→Wishlist', type: 'line', data: rows.map(r => r.click_to_wishlist_rate), smooth: true, lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' }, showSymbol: adapt.showSymbol },
@@ -1635,14 +1827,17 @@ function renderFunnel() {
     const c = baseChart('chart-conv-ts-wl90d');
     if (c) {
       const adapt = adaptiveChart(dates.length);
+      const xa = buildDateXAxes(dates, adapt.axisLabel);
+      const dz = adapt.dataZoom && adapt.dataZoom.length
+        ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
       c.setOption({
         backgroundColor: 'transparent',
-        tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: p => p.map(s => `${s.seriesName}: ${(s.value*100).toFixed(1)}%`).join('<br/>') },
+        tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: dateTooltipFormatter(v => (v*100).toFixed(1)+'%') },
         legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
-        grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom },
-        xAxis: { type: 'category', data: dates, ...CHART_OPTS.axisStyle, axisLabel: { ...CHART_OPTS.axisStyle.axisLabel, ...adapt.axisLabel } },
+        grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom + xa.extraGridBottom },
+        xAxis: xa.xAxis,
         yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v*100).toFixed(0)+'%', color: '#64748b', fontSize: 11 } },
-        dataZoom: adapt.dataZoom,
+        dataZoom: dz,
         series: [{
           name: '90d Wishlist Conv.', type: 'line', data: rows.map(r => r.value), smooth: true,
           lineStyle: { color: '#a855f7', width: 2 }, itemStyle: { color: '#a855f7' },
@@ -1798,6 +1993,17 @@ function renderRevenue() {
   }
   renderKpiCards('revenue-kpi-row', kpiItems);
 
+  // ── In-card KPI badges (mirror the per-card chart's headline number) ──
+  const kpiText = label => kpiDisplayValue(getKpi(kpis, label)) || '—';
+  document.getElementById('kpi-card-rev-total').textContent = kpiText('revenue_total_revenue');
+  document.getElementById('kpi-card-rev-app-sales').textContent = kpiText('revenue_app_sales_revenue');
+  document.getElementById('kpi-card-rev-copies').textContent = kpiText('revenue_copies_sold');
+  document.getElementById('kpi-card-rev-entitlements').textContent = kpiText('revenue_app_entitlements');
+  document.getElementById('kpi-card-rev-refunds').textContent = kpiText('revenue_refunds');
+  setTabKpi('rev-addon', 'usd', kpiText('revenue_addon_revenue_usd'));
+  setTabKpi('rev-addon', 'ent', kpiText('revenue_addon_entitlements'));
+  applyTabKpi('rev-addon', activeTab('rev-addon') || 'usd');
+
   // ── 1. Total revenue (purchases + refunds, always both series) ──
   if (r.ts_total_revenue && r.ts_total_revenue.length) {
     const byDate = new Map();
@@ -1811,8 +2017,8 @@ function renderRevenue() {
     const dates = rows.map(d => shortDate(d.date));
     const c = baseChart('chart-daily-revenue');
     if (c) c.setOption(lineOpts(dates, [
-      { name: 'Purchases', data: rows.map(d => +d.purchases.toFixed(2)) },
-      { name: 'Refunds', data: rows.map(d => +(-d.refunds).toFixed(2)) },
+      { name: 'Purchases', data: rows.map(d => +d.purchases.toFixed(1)) },
+      { name: 'Refunds', data: rows.map(d => +(-d.refunds).toFixed(1)) },
     ]));
   }
 
@@ -1823,7 +2029,7 @@ function renderRevenue() {
     // Tab 1: Revenue (USD) — render if visible
     const renderAddonRev = () => {
       const c = baseChart('chart-addon-revenue');
-      if (c) c.setOption(lineOpts(dates, [{ name: 'Revenue (USD)', data: rows.map(d => +d.revenue.toFixed(2)) }]));
+      if (c) c.setOption(lineOpts(dates, [{ name: 'Revenue (USD)', data: rows.map(d => +d.revenue.toFixed(1)) }]));
     };
     // Tab 2: Entitlements — from ts_addon_entitlements or fallback to ts_addon_revenue.entitlements
     const entRows = r.ts_addon_entitlements && r.ts_addon_entitlements.length
@@ -1954,6 +2160,18 @@ function renderEngagement() {
     { label: 'Resurrected (7d)',    value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_7_days')) || '—',  color: 'text-yellow-400' },
     { label: 'Resurrected (30d)',   value: kpiDisplayValue(getKpi(kpis, 'engagement_kpi_growth_resurrected_previous_30_days')) || '—', color: 'text-yellow-400' },
   ]);
+
+  // ── In-card KPI badges ──
+  const kpiText = label => kpiDisplayValue(getKpi(kpis, label)) || '—';
+  document.getElementById('kpi-card-eng-dau').textContent = kpiText('engagement_kpi_active_users');
+  document.getElementById('kpi-card-eng-time-user').textContent = kpiText('engagement_kpi_avg_time_per_user');
+  document.getElementById('kpi-card-eng-time-session').textContent = kpiText('engagement_kpi_avg_time_per_session');
+  setTabKpi('eng-growth', 'new', kpiText('engagement_kpi_growth_new_users'));
+  setTabKpi('eng-growth', 'ret7', kpiText('engagement_kpi_growth_retained_previous_7_days'));
+  setTabKpi('eng-growth', 'ret30', kpiText('engagement_kpi_growth_retained_previous_30_days'));
+  setTabKpi('eng-growth', 'res7', kpiText('engagement_kpi_growth_resurrected_previous_7_days'));
+  setTabKpi('eng-growth', 'res30', kpiText('engagement_kpi_growth_resurrected_previous_30_days'));
+  applyTabKpi('eng-growth', activeTab('eng-growth') || 'new');
 
   // ── 1. Active users (Daily) ──
   if (e.ts_active_users && e.ts_active_users.length) {
@@ -2097,6 +2315,15 @@ function renderAddon() {
     { label: 'ARPU',                   value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arpu')) || '—', color: 'text-orange-400' },
     { label: 'ARPPU',                  value: kpiDisplayValue(getKpi(kpis, 'addon_kpi_arppu')) || '—', color: 'text-orange-400' },
   ]);
+
+  // ── In-card KPI badge (tab-aware) for the time-series card ──
+  const aKpi = label => kpiDisplayValue(getKpi(kpis, label)) || '—';
+  setTabKpi('addon-ts', 'ent', aKpi('addon_kpi_entitlements'));
+  setTabKpi('addon-ts', 'bundles', bundlesDisplay);
+  setTabKpi('addon-ts', 'ftrecur', aKpi('addon_kpi_first_time_vs_recurring'));
+  setTabKpi('addon-ts', 'arpu', aKpi('addon_kpi_arpu'));
+  setTabKpi('addon-ts', 'arppu', aKpi('addon_kpi_arppu'));
+  applyTabKpi('addon-ts', activeTab('addon-ts') || 'ent');
 
   // ── Time series (5 tabs with deferred rendering) ──
   // Tab 1: Entitlements

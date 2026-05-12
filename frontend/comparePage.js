@@ -140,6 +140,101 @@
 
   // ── Pure helpers ────────────────────────────────────────────────────────────
 
+  /**
+   * Display formatter for a metric value. Rounds away JS float pollution
+   * (e.g. 5678.9499999999 -> $5,678.95) and applies K/M suffixes for
+   * readability. ARPPU keeps cents; other money rounds when >= $100.
+   */
+  /**
+   * Build a 2-axis x-axis spec for compare charts. Same approach as
+   * single-product page (buildDateXAxes in index.html): when the date
+   * range spans multiple years, a second horizontal bold YYYY axis sits
+   * below the rotated MM-DD axis. Numeric week-index axes (timeAlign=
+   * 'launch') stay single-axis since there's no year info to surface.
+   *
+   * Returns { xAxis, extraGridBottom } — caller folds extraGridBottom
+   * into grid.bottom.
+   */
+  function buildCompareXAxes(xs, opts) {
+    const o = opts || {};
+    const fontSize = o.fontSize ?? 10;
+    const baseAxis = {
+      type: 'category',
+      data: xs,
+      name: o.name,
+      nameLocation: o.name ? 'middle' : undefined,
+      nameGap: o.nameGap ?? 28,
+      nameTextStyle: o.nameTextStyle,
+      axisLine: { lineStyle: { color: '#2a2d3e' } },
+    };
+    if (!Array.isArray(xs) || !xs.length) {
+      return { xAxis: { ...baseAxis, axisLabel: { color: '#64748b', fontSize } }, extraGridBottom: 0 };
+    }
+    if (typeof xs[0] === 'number') {
+      return {
+        xAxis: { ...baseAxis, axisLabel: { color: '#64748b', fontSize, formatter: v => `W${v}` } },
+        extraGridBottom: 0,
+      };
+    }
+    const years = new Set();
+    for (const x of xs) if (typeof x === 'string' && x.length >= 4) years.add(x.slice(0, 4));
+    const multiYear = years.size > 1;
+    const mdOnly = v => (typeof v === 'string' && v.length >= 10 ? v.slice(5) : v);
+    if (!multiYear) {
+      return {
+        xAxis: { ...baseAxis, axisLabel: { color: '#64748b', fontSize, formatter: mdOnly } },
+        extraGridBottom: 0,
+      };
+    }
+    const yearByIndex = new Array(xs.length).fill('');
+    let prev = null;
+    for (let i = 0; i < xs.length; i++) {
+      const x = xs[i];
+      if (typeof x !== 'string' || x.length < 4) continue;
+      const yr = x.slice(0, 4);
+      if (yr !== prev) { yearByIndex[i] = yr; prev = yr; }
+    }
+    const yearFmt = (_v, idx) => yearByIndex[idx] || '';
+    return {
+      xAxis: [
+        { ...baseAxis, axisLabel: { color: '#64748b', fontSize, formatter: mdOnly, rotate: 30 } },
+        {
+          type: 'category',
+          data: xs,
+          position: 'bottom',
+          offset: 26,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: {
+            interval: 0, rotate: 0, margin: 6,
+            color: '#e2e8f0', fontSize: fontSize + 2, fontWeight: 'bold',
+            formatter: yearFmt,
+          },
+        },
+      ],
+      extraGridBottom: 22,
+    };
+  }
+
+  function fmtMetricValue(metric, v) {
+    if (v == null || Number.isNaN(Number(v))) return '—';
+    const n = Number(v);
+    const abs = Math.abs(n);
+    if (metric.isMoney) {
+      if (abs >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+      if (abs >= 1e3) return '$' + (n / 1e3).toFixed(2) + 'K';
+      // ARPPU and similar small dollar amounts: keep cents.
+      // Larger whole-dollar revenue: round to integer dollars + thousands separator.
+      const decimals = metric.key === 'arppu' || abs < 100 ? 2 : 0;
+      return '$' + n.toFixed(decimals).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+    if (abs >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (abs >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    // Counts (active users, conversions) are integers in nature.
+    return Math.round(n).toLocaleString();
+  }
+
   function safeJsonField(v) {
     if (Array.isArray(v) || (v && typeof v === 'object')) return v;
     if (typeof v === 'string' && v.trim()) {
@@ -653,20 +748,23 @@
     });
 
     const xAxisLabel = state.sectionA.timeAlign === 'launch' ? '上线后第 N 周' : '日期';
+    const xaA = buildCompareXAxes(xs, { name: xAxisLabel, nameGap: 28, nameTextStyle: { color: '#64748b', fontSize: 11 }, fontSize: 10 });
     chart.setOption({
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', backgroundColor: '#1e2235', borderColor: '#2a2d3e',
-        textStyle: { color: '#e2e8f0' } },
+        textStyle: { color: '#e2e8f0' },
+        formatter: params => {
+          if (!Array.isArray(params) || !params.length) return '';
+          const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
+          const body = params.map(s => `${s.marker}${s.seriesName}: <b>${fmtMetricValue(metric, s.value)}</b>`).join('<br/>');
+          return head + body;
+        } },
       legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
-      grid: { left: 56, right: 24, top: 40, bottom: 36, containLabel: true },
-      xAxis: { type: 'category', data: xs, name: xAxisLabel,
-        nameLocation: 'middle', nameGap: 28, nameTextStyle: { color: '#64748b', fontSize: 11 },
-        axisLabel: { color: '#64748b', fontSize: 10 },
-        axisLine: { lineStyle: { color: '#2a2d3e' } } },
+      grid: { left: 56, right: 24, top: 40, bottom: 36 + xaA.extraGridBottom, containLabel: true },
+      xAxis: xaA.xAxis,
       yAxis: { type: 'value',
         axisLabel: { color: '#64748b', fontSize: 11,
-          formatter: metric.isMoney ? (v => '$' + (v >= 1000 ? (v/1000).toFixed(1)+'K' : v))
-            : (v => v >= 1000 ? (v/1000).toFixed(1)+'K' : v) },
+          formatter: v => fmtMetricValue(metric, v) },
         splitLine: { lineStyle: { color: '#1e2235' } } },
       series,
     });
@@ -681,11 +779,7 @@
     for (const p of productsData) for (const pt of p.series) allX.add(pt.x);
     const xs = [...allX].sort((a, b) =>
       typeof a === 'number' && typeof b === 'number' ? b - a : String(b).localeCompare(String(a))).slice(0, 12);
-    const fmtVal = v => {
-      if (v == null) return '—';
-      if (metric.isMoney) return '$' + Number(v).toFixed(0);
-      return Number(v) >= 1000 ? (Number(v)/1000).toFixed(1) + 'K' : Number(v).toFixed(metric.key === 'arppu' ? 2 : 0);
-    };
+    const fmtVal = v => fmtMetricValue(metric, v);
     let html = `<table class="w-full text-left text-gray-300">
       <thead><tr class="border-b border-gray-800">
         <th class="py-1 pr-2">${state.sectionA.timeAlign === 'launch' ? '周序号' : '日期/周'}</th>
@@ -888,17 +982,24 @@
     for (const p of paidSeries) allX.add(p.x);
     const xs = [...allX].sort((a, b) => String(a).localeCompare(String(b)));
 
+    const xaB = buildCompareXAxes(xs, { fontSize: 9 });
     const optsFor = (series, metric, color, title) => {
       const byX = new Map(series.map(r => [r.x, r.y]));
       return {
         backgroundColor: 'transparent',
         title: { text: title, textStyle: { color: '#cbd5e1', fontSize: 12 }, left: 8, top: 4 },
-        tooltip: { trigger: 'axis' },
-        grid: { left: 56, right: 16, top: 28, bottom: 24, containLabel: true },
-        xAxis: { type: 'category', data: xs, axisLabel: { color: '#64748b', fontSize: 9 } },
+        tooltip: { trigger: 'axis',
+          formatter: params => {
+            if (!Array.isArray(params) || !params.length) return '';
+            const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
+            const body = params.map(s => `${s.marker}${s.seriesName ?? title}: <b>${fmtMetricValue(metric, s.value)}</b>`).join('<br/>');
+            return head + body;
+          } },
+        grid: { left: 56, right: 16, top: 28, bottom: 24 + xaB.extraGridBottom, containLabel: true },
+        xAxis: xaB.xAxis,
         yAxis: { type: 'value',
           axisLabel: { color: '#64748b', fontSize: 10,
-            formatter: metric.isMoney ? (v => '$' + (v >= 1000 ? (v/1000).toFixed(1)+'K' : v)) : (v => v >= 1000 ? (v/1000).toFixed(1)+'K' : v) },
+            formatter: v => fmtMetricValue(metric, v) },
           splitLine: { lineStyle: { color: '#1e2235' } } },
         series: [{
           type: 'line', showSymbol: false, smooth: false, connectNulls: false,
@@ -934,14 +1035,14 @@
 
     echarts.init(document.getElementById(`compare-b-${pair.id}-scatter`)).setOption({
       backgroundColor: 'transparent',
-      tooltip: { formatter: p => `${p.value[2]}<br>${freeMetric.label}: ${p.value[0]}<br>${paidMetric.label}: ${p.value[1]}` },
+      tooltip: { formatter: p => `${p.value[2]}<br>${freeMetric.label}: ${fmtMetricValue(freeMetric, p.value[0])}<br>${paidMetric.label}: ${fmtMetricValue(paidMetric, p.value[1])}` },
       grid: { left: 56, right: 24, top: 24, bottom: 40, containLabel: true },
       xAxis: { type: 'value', name: `${freeMetric.label} (${getProductName(pair.freeId)})`,
         nameLocation: 'middle', nameGap: 28, nameTextStyle: { color: '#64748b' },
-        axisLabel: { color: '#64748b' }, splitLine: { lineStyle: { color: '#1e2235' } } },
+        axisLabel: { color: '#64748b', formatter: v => fmtMetricValue(freeMetric, v) }, splitLine: { lineStyle: { color: '#1e2235' } } },
       yAxis: { type: 'value', name: `${paidMetric.label} (${getProductName(pair.paidId)})`,
         nameLocation: 'middle', nameGap: 56, nameTextStyle: { color: '#64748b' },
-        axisLabel: { color: '#64748b' }, splitLine: { lineStyle: { color: '#1e2235' } } },
+        axisLabel: { color: '#64748b', formatter: v => fmtMetricValue(paidMetric, v) }, splitLine: { lineStyle: { color: '#1e2235' } } },
       series: [{
         type: 'scatter', symbolSize: 8,
         itemStyle: { color: freeColor, opacity: 0.8 },

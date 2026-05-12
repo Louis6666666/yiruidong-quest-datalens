@@ -3,8 +3,9 @@ import { ScrapingWorker, getScrapingWorkerStatus } from '@workers/scrapingWorker
 import { CollectionRunModel } from '@models/collectionRunModel';
 import { ProductModel } from '@models/productModel';
 import { logger } from '@config/logger';
-import { runWeeklyCollection, getSchedulerStatus, reloadScheduler } from '@workers/scheduler';
+import { runWeeklyCollection, runMonthlyCollection, getSchedulerStatus, reloadScheduler, reloadTask } from '@workers/scheduler';
 import { SchedulerConfigModel } from '@models/schedulerConfigModel';
+import { SchedulerTaskModel, type Granularity, type Cadence } from '@models/schedulerTaskModel';
 import { disallowedPanels } from '@workers/productPanelMatrix';
 import type { PanelName } from '../types/panels';
 import type { FunnelAttribution } from '@scraper/analyticsCsvClient';
@@ -104,6 +105,10 @@ router.post('/run', requireAuth, requireRole('operator'), async (req: Request, r
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('Scrape run error', { message });
+    if (err instanceof RateLimitError) {
+      res.status(429).json({ ok: false, error: message, cooldown: getCooldownState() });
+      return;
+    }
     res.status(500).json({ ok: false, error: message });
   }
 });
@@ -360,6 +365,10 @@ router.post('/backfill', requireAuth, requireRole('operator'), async (req: Reque
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('Backfill error', { message });
+    if (err instanceof RateLimitError) {
+      res.status(429).json({ ok: false, error: message, cooldown: getCooldownState() });
+      return;
+    }
     res.status(500).json({ ok: false, error: message });
   }
 });
@@ -394,6 +403,185 @@ router.put('/scheduler', requireAuth, requireRole('operator'), (req: Request, re
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
+ * GET /api/scrape/scheduler/tasks
+ * List every scheduler task. Each task is one independent timer chain
+ * (granularity = what to scrape; cadence = how often it fires).
+ */
+router.get('/scheduler/tasks', requireAuth, (_req: Request, res: Response) => {
+  try {
+    res.json({ ok: true, data: SchedulerTaskModel.list() });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+const GRANULARITIES: ReadonlyArray<Granularity> = ['weekly', 'monthly'];
+const CADENCES: ReadonlyArray<Cadence> = ['daily', 'weekly', 'monthly'];
+
+function validateTaskInput(body: any, isCreate: boolean): { ok: true; data: any } | { ok: false; error: string } {
+  const out: any = {};
+  if (isCreate || body.granularity !== undefined) {
+    if (!GRANULARITIES.includes(body.granularity)) return { ok: false, error: `granularity must be one of ${GRANULARITIES.join(',')}` };
+    out.granularity = body.granularity;
+  }
+  if (isCreate || body.cadence !== undefined) {
+    if (!CADENCES.includes(body.cadence)) return { ok: false, error: `cadence must be one of ${CADENCES.join(',')}` };
+    out.cadence = body.cadence;
+  }
+  if (body.day_of_week !== undefined) {
+    if (body.day_of_week !== null && (body.day_of_week < 0 || body.day_of_week > 6)) {
+      return { ok: false, error: 'day_of_week must be 0..6' };
+    }
+    out.day_of_week = body.day_of_week;
+  }
+  if (body.day_of_month !== undefined) {
+    if (body.day_of_month !== null && (body.day_of_month < 1 || body.day_of_month > 31)) {
+      return { ok: false, error: 'day_of_month must be 1..31' };
+    }
+    out.day_of_month = body.day_of_month;
+  }
+  if (isCreate || body.hour !== undefined) {
+    if (typeof body.hour !== 'number' || body.hour < 0 || body.hour > 23) return { ok: false, error: 'hour must be 0..23' };
+    out.hour = body.hour;
+  }
+  if (isCreate || body.minute !== undefined) {
+    if (typeof body.minute !== 'number' || body.minute < 0 || body.minute > 59) return { ok: false, error: 'minute must be 0..59' };
+    out.minute = body.minute;
+  }
+  if (body.enabled !== undefined) out.enabled = body.enabled ? 1 : 0;
+  if (body.label !== undefined) out.label = body.label === null ? null : String(body.label).slice(0, 200);
+  // Cross-field requirements
+  const effectiveCadence = out.cadence ?? body.cadence;
+  if (effectiveCadence === 'weekly' && out.day_of_week == null && (!isCreate || body.day_of_week === undefined)) {
+    if (isCreate) return { ok: false, error: 'cadence=weekly requires day_of_week (0..6)' };
+  }
+  if (effectiveCadence === 'monthly' && out.day_of_month == null && (!isCreate || body.day_of_month === undefined)) {
+    if (isCreate) return { ok: false, error: 'cadence=monthly requires day_of_month (1..31)' };
+  }
+  return { ok: true, data: out };
+}
+
+/**
+ * POST /api/scrape/scheduler/tasks
+ * Create a new scheduler task.
+ * Body: { granularity, cadence, day_of_week?, day_of_month?, hour, minute, enabled?, label? }
+ */
+router.post('/scheduler/tasks', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  const v = validateTaskInput(req.body, true);
+  if (!v.ok) {
+    res.status(400).json({ ok: false, error: v.error });
+    return;
+  }
+  try {
+    const task = SchedulerTaskModel.create(v.data);
+    reloadTask(task.id);
+    logger.info(`[scheduler] Task #${task.id} created`, task);
+    res.json({ ok: true, data: task });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/**
+ * PUT /api/scrape/scheduler/tasks/:id
+ * Update fields on an existing task. Partial bodies welcome.
+ */
+router.put('/scheduler/tasks/:id', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) {
+    res.status(400).json({ ok: false, error: 'invalid id' });
+    return;
+  }
+  const v = validateTaskInput(req.body, false);
+  if (!v.ok) {
+    res.status(400).json({ ok: false, error: v.error });
+    return;
+  }
+  try {
+    const updated = SchedulerTaskModel.update(id, v.data);
+    if (!updated) {
+      res.status(404).json({ ok: false, error: `task #${id} not found` });
+      return;
+    }
+    reloadTask(id);
+    logger.info(`[scheduler] Task #${id} updated`, updated);
+    res.json({ ok: true, data: updated });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/**
+ * POST /api/scrape/scheduler/tasks/:id/run
+ * Manually fire a configured task right now (bypass the timer). Same code
+ * path as the scheduled fire — preflight checks, runs the appropriate
+ * collection, records last_run_* on the task. Returns immediately; the
+ * actual scrape runs in the background.
+ */
+router.post('/scheduler/tasks/:id/run', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) {
+    res.status(400).json({ ok: false, error: 'invalid id' });
+    return;
+  }
+  const task = SchedulerTaskModel.findById(id);
+  if (!task) {
+    res.status(404).json({ ok: false, error: `task #${id} not found` });
+    return;
+  }
+
+  // Cheap preflight so the UI gets an immediate "why-rejected" reason instead
+  // of staring at a spinner that silently does nothing inside runX.
+  const status = getSchedulerStatus();
+  if (status.running) {
+    res.status(409).json({ ok: false, error: 'A collection run is already in progress' });
+    return;
+  }
+  const cd = getCooldownState();
+  if (cd.active) {
+    res.status(429).json({
+      ok: false,
+      error: `Cooldown active: ${Math.round(cd.remainingMs / 60_000)}m remaining`,
+      cooldown: cd,
+    });
+    return;
+  }
+
+  const fn = task.granularity === 'monthly' ? runMonthlyCollection : runWeeklyCollection;
+  // Fire-and-forget — same as scheduled fires.
+  fn()
+    .then(result => SchedulerTaskModel.recordRun(id, result.status, result.detail))
+    .catch(err => {
+      logger.error(`Manual fire of task #${id} crashed: ${err instanceof Error ? err.message : err}`);
+      SchedulerTaskModel.recordRun(id, 'error', err instanceof Error ? err.message : String(err));
+    });
+
+  logger.info(`[scheduler] Task #${id} fired manually (${task.granularity})`);
+  res.json({ ok: true, message: `Task #${id} (${task.granularity}) fired`, taskId: id });
+});
+
+/** DELETE /api/scrape/scheduler/tasks/:id */
+router.delete('/scheduler/tasks/:id', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) {
+    res.status(400).json({ ok: false, error: 'invalid id' });
+    return;
+  }
+  try {
+    const ok = SchedulerTaskModel.delete(id);
+    if (!ok) {
+      res.status(404).json({ ok: false, error: `task #${id} not found` });
+      return;
+    }
+    reloadTask(id); // will clear the timer since the row is gone
+    logger.info(`[scheduler] Task #${id} deleted`);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 });
 

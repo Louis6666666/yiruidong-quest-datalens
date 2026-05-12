@@ -45,10 +45,9 @@
     </div>
   </div>
   <div class="flex items-center gap-4">
-    <button onclick="triggerScrape()" id="btn-scrape" data-min-role="operator"
-      class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-all flex items-center gap-1.5">
-      <span id="scrape-icon">&#8635;</span> Sync Data
-    </button>
+    <!-- "Sync Data" was a separate top-level manual trigger. Removed 2026-05-11:
+         manual triggers now live inline on each scheduler task row (操作 →
+         立即触发), so they reuse the same configured cadence/scope. -->
     <button onclick="toggleSchedulePanel()" id="btn-schedule" data-min-role="operator"
       class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-700 hover:bg-gray-600 text-gray-300 transition-all flex items-center gap-1.5">
       &#9200; Schedule
@@ -61,45 +60,77 @@
   </div>
 </div>
 
-<!-- Schedule Configuration Panel (hidden by default) -->
+<!-- Schedule Configuration Panel (hidden by default).
+     Phase 3 (multi-task): two columns — weekly-granularity tasks on the left,
+     monthly-granularity tasks on the right. Each column has a "+ Add task"
+     button. Rows show description + next-fire + last-run; click a row to
+     edit (toggles inline editor), trash to delete. -->
 <div id="schedule-panel" data-min-role="operator" class="hidden border-b border-gray-800 bg-gray-900/50 px-6 py-4">
   <div class="flex items-center justify-between mb-3">
-    <div class="text-sm font-semibold text-white">Scheduled Data Collection</div>
+    <div class="text-sm font-semibold text-white">Scheduled Data Collection · Tasks</div>
     <div class="text-xs text-gray-500" id="schedule-status"></div>
   </div>
-  <div class="flex items-center gap-4 flex-wrap">
-    <label class="flex items-center gap-2 cursor-pointer">
-      <input type="checkbox" id="sched-enabled" onchange="saveScheduleConfig()"
-        class="w-4 h-4 rounded bg-gray-700 border-gray-600 text-blue-600 focus:ring-blue-500">
-      <span class="text-sm text-gray-300">Enable auto sync</span>
-    </label>
-    <div class="flex items-center gap-2">
-      <span class="text-xs text-gray-500">Mode:</span>
-      <select id="sched-mode" onchange="onScheduleModeChange(); saveScheduleConfig()"
-        class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1.5 focus:outline-none focus:border-blue-500">
-        <option value="weekly">Weekly</option>
-        <option value="daily">Daily</option>
-      </select>
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <!-- Weekly granularity column -->
+    <div class="border border-gray-800 rounded-lg p-3 bg-gray-900/30">
+      <div class="flex items-center justify-between mb-2">
+        <div class="text-xs font-semibold text-blue-400">周维度（period_days = 7）</div>
+        <button onclick="openTaskEditor('weekly')" class="text-xs px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white">+ 新任务</button>
+      </div>
+      <div id="sched-tasks-weekly" class="space-y-2 text-xs"></div>
     </div>
-    <div id="sched-day-wrap" class="flex items-center gap-2">
-      <span class="text-xs text-gray-500">Day:</span>
-      <select id="sched-day" onchange="saveScheduleConfig()"
-        class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1.5 focus:outline-none focus:border-blue-500">
-        <option value="0">Sunday</option>
-        <option value="1">Monday</option>
-        <option value="2">Tuesday</option>
-        <option value="3">Wednesday</option>
-        <option value="4">Thursday</option>
-        <option value="5">Friday</option>
-        <option value="6">Saturday</option>
-      </select>
+    <!-- Monthly granularity column -->
+    <div class="border border-gray-800 rounded-lg p-3 bg-gray-900/30">
+      <div class="flex items-center justify-between mb-2">
+        <div class="text-xs font-semibold text-purple-400">月维度（period_days ≥ 28，DOM-only KPI）</div>
+        <button onclick="openTaskEditor('monthly')" class="text-xs px-2 py-0.5 rounded bg-purple-600 hover:bg-purple-500 text-white">+ 新任务</button>
+      </div>
+      <div id="sched-tasks-monthly" class="space-y-2 text-xs"></div>
     </div>
-    <div class="flex items-center gap-2">
-      <span class="text-xs text-gray-500">Time:</span>
-      <input type="time" id="sched-time" onchange="saveScheduleConfig()"
-        class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1.5 focus:outline-none focus:border-blue-500">
+  </div>
+
+  <!-- Inline task editor modal-like inset -->
+  <div id="task-editor" class="hidden mt-3 border border-gray-700 rounded-lg p-3 bg-gray-950">
+    <div class="flex items-center justify-between mb-3">
+      <div class="text-xs font-semibold text-white" id="task-editor-title">Edit task</div>
+      <button onclick="closeTaskEditor()" class="text-xs text-gray-500 hover:text-gray-300">✕</button>
     </div>
-    <div class="text-xs text-gray-500" id="schedule-next"></div>
+    <div class="grid grid-cols-2 md:grid-cols-6 gap-2 items-center">
+      <input type="hidden" id="task-id">
+      <input type="hidden" id="task-granularity">
+      <div class="flex flex-col">
+        <label class="text-[10px] text-gray-500">触发频率</label>
+        <select id="task-cadence" onchange="onTaskCadenceChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+          <option value="daily">每日</option>
+          <option value="weekly">每周</option>
+          <option value="monthly">每月</option>
+        </select>
+      </div>
+      <div class="flex flex-col" id="task-dow-wrap">
+        <label class="text-[10px] text-gray-500">星期几</label>
+        <select id="task-dow" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+          <option value="0">周日</option><option value="1">周一</option><option value="2">周二</option>
+          <option value="3">周三</option><option value="4">周四</option><option value="5">周五</option>
+          <option value="6">周六</option>
+        </select>
+      </div>
+      <div class="flex flex-col" id="task-dom-wrap">
+        <label class="text-[10px] text-gray-500">日期 (1-31)</label>
+        <input type="number" id="task-dom" min="1" max="31" value="1" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+      </div>
+      <div class="flex flex-col">
+        <label class="text-[10px] text-gray-500">时间</label>
+        <input type="time" id="task-time" value="03:00" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+      </div>
+      <div class="flex flex-col col-span-2">
+        <label class="text-[10px] text-gray-500">备注</label>
+        <input type="text" id="task-label" placeholder="可选标注" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+      </div>
+    </div>
+    <div class="flex items-center gap-2 mt-3">
+      <button onclick="saveTask()" class="text-xs px-3 py-1 rounded bg-green-600 hover:bg-green-500 text-white">保存</button>
+      <button onclick="closeTaskEditor()" class="text-xs px-3 py-1 rounded bg-gray-700 hover:bg-gray-600 text-gray-200">取消</button>
+    </div>
   </div>
 </div>
 
@@ -118,30 +149,53 @@
 <div class="px-6 py-5 border-b border-gray-800">
   <div class="flex items-center justify-between">
     <div>
-      <div class="flex items-center gap-3">
-        <h1 class="text-2xl font-bold text-white" id="product-name">Loading...</h1>
+      <!-- Product picker — fixed-width row above the title so swapping product
+           names of different lengths doesn't shift the selector position. -->
+      <div class="mb-1">
         <select id="product-select" onchange="onProductChange()"
-          class="bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+          class="bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-md px-2 py-1 w-72 focus:outline-none focus:border-blue-500"></select>
       </div>
+      <h1 class="text-2xl font-bold text-white" id="product-name">Loading...</h1>
       <div class="flex items-center gap-2 mt-1" id="product-tags">
         <span class="tag tag-blue">Meta Quest</span>
       </div>
     </div>
     <div class="text-right">
-      <!-- Quick Preset Buttons -->
+      <!-- Granularity toggle: weekly (default) | monthly -->
       <div class="flex items-center gap-1 justify-end mb-1.5">
-        <button onclick="setWeekPreset(4)" id="preset-4w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">4W</button>
-        <button onclick="setWeekPreset(12)" id="preset-12w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">12W</button>
-        <button onclick="setWeekPreset(26)" id="preset-26w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">26W</button>
-        <button onclick="setWeekPreset(52)" id="preset-52w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">52W</button>
-        <button onclick="setWeekPreset('all')" id="preset-all" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">All</button>
+        <button onclick="setGranularity('weekly')" id="gran-weekly" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all">周</button>
+        <button onclick="setGranularity('monthly')" id="gran-monthly" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">月</button>
       </div>
-      <!-- Week Range Selectors -->
-      <div class="flex items-center gap-2 justify-end mb-1">
-        <label class="text-xs text-gray-500">From</label>
-        <select id="week-start" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
-        <label class="text-xs text-gray-500">To</label>
-        <select id="week-end" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+      <!-- Weekly controls (default) -->
+      <div id="weekly-controls">
+        <div class="flex items-center gap-1 justify-end mb-1.5">
+          <button onclick="setWeekPreset(4)" id="preset-4w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">4W</button>
+          <button onclick="setWeekPreset(12)" id="preset-12w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">12W</button>
+          <button onclick="setWeekPreset(26)" id="preset-26w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">26W</button>
+          <button onclick="setWeekPreset(52)" id="preset-52w" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">52W</button>
+          <button onclick="setWeekPreset('all')" id="preset-all" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">All</button>
+        </div>
+        <div class="flex items-center gap-2 justify-end mb-1">
+          <label class="text-xs text-gray-500">From</label>
+          <select id="week-start" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+          <label class="text-xs text-gray-500">To</label>
+          <select id="week-end" onchange="onWeekRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+        </div>
+      </div>
+      <!-- Monthly controls (hidden until 月 toggled) -->
+      <div id="monthly-controls" style="display: none">
+        <div class="flex items-center gap-1 justify-end mb-1.5">
+          <button onclick="setMonthPreset(3)" id="preset-3m" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">3M</button>
+          <button onclick="setMonthPreset(6)" id="preset-6m" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">6M</button>
+          <button onclick="setMonthPreset(12)" id="preset-12m" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">12M</button>
+          <button onclick="setMonthPreset('all')" id="preset-allm" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">All</button>
+        </div>
+        <div class="flex items-center gap-2 justify-end mb-1">
+          <label class="text-xs text-gray-500">From</label>
+          <select id="month-start" onchange="onMonthRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+          <label class="text-xs text-gray-500">To</label>
+          <select id="month-end" onchange="onMonthRangeChange()" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500"></select>
+        </div>
       </div>
       <div class="text-sm text-blue-400 font-semibold" id="period-label">---</div>
       <div class="text-xs text-gray-500 mt-0.5" id="granularity-label">weekly · natural weeks</div>
@@ -149,10 +203,24 @@
   </div>
 </div>
 
+<!-- Persistent scheduler error banner — surfaces failures from BOTH scheduled
+     timer fires AND manual ▶ 立即触发 (both write to the same lastRun state).
+     Stays visible until dismissed or the next successful run replaces it. -->
+<div id="scheduler-error-banner" style="display:none" class="border-b border-red-700/40 bg-red-900/30 text-red-100 px-6 py-2 text-xs">
+  <div class="flex items-start justify-between gap-3">
+    <div class="flex-1 min-w-0">
+      <div class="font-semibold">⚠ 后台采集失败</div>
+      <div id="scheduler-error-detail" class="text-red-200/90 mt-0.5"></div>
+      <div id="scheduler-error-meta" class="text-red-300/70 mt-0.5"></div>
+    </div>
+    <button onclick="dismissSchedulerErrorBanner()" class="text-red-200 hover:text-white text-base leading-none">✕</button>
+  </div>
+</div>
+
 <!-- Panel Tabs — 8-col grid so 2 tabs ≈ 1 KPI card width -->
 <div class="px-6 pt-4 pb-0 grid grid-cols-4 md:grid-cols-8 gap-3">
-  <button onclick="showPanel('overview')" id="tab-overview" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Overview</button>
-  <button onclick="showPanel('funnel')" id="tab-funnel" class="tab-active py-2 rounded-lg text-sm font-medium transition-all text-center">Funnel</button>
+  <button onclick="showPanel('overview')" id="tab-overview" class="tab-active py-2 rounded-lg text-sm font-medium transition-all text-center">Overview</button>
+  <button onclick="showPanel('funnel')" id="tab-funnel" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Funnel</button>
   <button onclick="showPanel('revenue')" id="tab-revenue" class="has-revenue tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Revenue</button>
   <button onclick="showPanel('engagement')" id="tab-engagement" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">User Engagement</button>
   <button onclick="showPanel('addon')" id="tab-addon" class="has-revenue tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Add-on Content</button>
@@ -161,8 +229,13 @@
 <!-- Main Content -->
 <div class="px-6 py-4 space-y-4">
 
+  <!-- Multi-period notice — shown when user selects more than one week / month.
+       KPI cards across the panels hide their values; daily-series charts in
+       weekly mode still render. See Phase 3.1 / Phase 3.2 notes. -->
+  <div id="multi-period-notice" style="display: none" class="rounded-lg border border-amber-700/40 bg-amber-900/20 text-amber-200 text-xs px-4 py-2"></div>
+
   <!-- ===== OVERVIEW PANEL ===== -->
-  <div id="panel-overview" class="hidden">
+  <div id="panel-overview">
 
     <!-- Lifetime Totals (hidden for free_referral — merged into KPI summary row) -->
     <div id="overview-lifetime-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
@@ -260,7 +333,7 @@
   </div>
 
   <!-- ===== FUNNEL PANEL ===== -->
-  <div id="panel-funnel">
+  <div id="panel-funnel" class="hidden">
     <!-- Attribution Switcher -->
     <div class="flex items-center gap-2 mb-4">
       <span class="text-xs text-gray-500">Attribution:</span>
@@ -577,7 +650,10 @@
 <script src="./loginPage.js"></script>
 <script src="./usersPage.js"></script>
 <script>
-let PRODUCT_ID = '23963943953294730';
+// Default product: Pixel Dungeon (paid, the richest dataset). Was Lethal Animal
+// before 2026-05-11 — switched per operator request because PD's overview is
+// the most representative landing view.
+let PRODUCT_ID = '6743334779111805';
 let currentProduct = null; // full product object from API
 const API = '/api';
 
@@ -592,6 +668,14 @@ let selectedStartWeek = ''; // snapshot_date of start week
 let selectedEndWeek = '';   // snapshot_date of end week
 let currentFunnelAttribution = 'event surface'; // 'event surface' | 'last-touch surface'
 
+// Granularity state (Phase 3 monthly view). 'weekly' is the legacy default
+// and aggregates per-day CSV-derived series; 'monthly' reads dedicated
+// period_days >= 28 rows scraped via DOM-only (feedback_monthly_no_csv.md).
+let currentGranularity = 'weekly'; // 'weekly' | 'monthly'
+let availableMonths = [];          // ['YYYY-MM-DD' month-end strings, newest first]
+let selectedStartMonth = '';       // 'YYYY-MM-DD' month-end of range start
+let selectedEndMonth = '';         // 'YYYY-MM-DD' month-end of range end (== start for single-month)
+
 // ── Week-based Data Loading ──────────────────
 
 /** Passthrough — data is already aggregated by the backend */
@@ -602,6 +686,18 @@ function filterByRange(rows) {
 
 /** Update period label and granularity text in header */
 function updatePeriodHeader() {
+  if (currentGranularity === 'monthly') {
+    const label = (selectedStartMonth && selectedEndMonth)
+      ? (selectedStartMonth === selectedEndMonth
+          ? formatMonthLabel(selectedStartMonth)
+          : `${formatMonthLabel(selectedStartMonth)} → ${formatMonthLabel(selectedEndMonth)}`)
+      : '---';
+    document.getElementById('period-label').textContent = label;
+    document.getElementById('granularity-label').textContent = isSingleUnit()
+      ? 'monthly · natural month'
+      : 'monthly · ' + (availableMonths.indexOf(selectedStartMonth) - availableMonths.indexOf(selectedEndMonth) + 1) + ' months';
+    return;
+  }
   const wc = computeSelectedWeekCount(availableWeeks, selectedStartWeek, selectedEndWeek);
   const labels = computePeriodLabels(wc);
   document.getElementById('period-label').textContent = labels.periodLabel;
@@ -756,42 +852,298 @@ function onWeekRangeChange() {
 
 /** Compute the date range for the current week selection */
 function getSelectedDateRange() {
+  if (currentGranularity === 'monthly' && selectedStartMonth && selectedEndMonth) {
+    // Start of selectedStartMonth's month, end of selectedEndMonth (== last day).
+    const [sy, sm] = selectedStartMonth.split('-');
+    return { startDate: `${sy}-${sm}-01`, endDate: selectedEndMonth };
+  }
   const rangeEndWeek = availableWeeks.find(w => w.monday === selectedEndWeek);
   const rangeEnd = rangeEndWeek ? rangeEndWeek.sunday : getWeekSunday(selectedEndWeek);
   return { startDate: selectedStartWeek, endDate: rangeEnd };
 }
 
+/**
+ * True iff the current selection covers exactly one natural unit
+ * (one week in weekly mode, one month in monthly mode). KPI cards only
+ * display values when single-unit; multi-period selections hide KPIs
+ * and surface a banner (see updateMultiPeriodNotice / maskKpisIfMulti).
+ */
+function isSingleUnit() {
+  if (currentGranularity === 'monthly') {
+    return !!selectedStartMonth && selectedStartMonth === selectedEndMonth;
+  }
+  return !!selectedStartWeek && selectedStartWeek === selectedEndWeek;
+}
+
+/**
+ * When the operator selects multiple weeks or months, accurate cross-period
+ * KPI aggregation isn't possible (most metrics are de-duplicated counts or
+ * weighted averages that can't be summed from weekly snapshots). Null out
+ * scalar columns + kpis JSON in allData so each renderer's getKpi() / scalar
+ * lookups return undefined and the cards render as "—". Daily ts_* series
+ * are preserved (weekly mode multi-week charts still work; monthly mode
+ * multi-month has no ts_* anyway).
+ */
+function maskKpisIfMulti() {
+  if (isSingleUnit()) return;
+  const KEEP_PREFIXES = ['ts_'];
+  const KEEP_KEYS = new Set([
+    'product_id', 'snapshot_date', 'period_days', 'attribution',
+    '_weekCount', '_startDate', '_endDate',
+    // Time-series-shaped JSON columns that feed charts/tables, not KPI cards
+    'surface_totals', 'surface_rates',
+    'addon_items', 'entitlement_sources', 'top_countries',
+    'retention_weekly_7d', 'retention_weekly_30d',
+    'retention_monthly_7d', 'retention_monthly_30d',
+  ]);
+  for (const panel of ['overview', 'funnel', 'revenue', 'engagement', 'addon']) {
+    const row = allData[panel];
+    if (!row || typeof row !== 'object') continue;
+    for (const k of Object.keys(row)) {
+      if (KEEP_KEYS.has(k)) continue;
+      if (KEEP_PREFIXES.some(p => k.startsWith(p))) continue;
+      if (k === 'kpis') row[k] = [];
+      else row[k] = null;
+    }
+  }
+}
+
+/** Toggle the multi-period notice banner. */
+function updateMultiPeriodNotice() {
+  const notice = document.getElementById('multi-period-notice');
+  if (!notice) return;
+  if (isSingleUnit()) {
+    notice.style.display = 'none';
+    notice.textContent = '';
+    return;
+  }
+  notice.style.display = '';
+  notice.textContent = currentGranularity === 'monthly'
+    ? '已选多个月份。跨月 KPI 准确聚合暂未实现 — KPI 卡显示 "—"。如需查看 KPI 数值，请把 From 和 To 选为同一个月。'
+    : '已选多个自然周。跨周 KPI 准确聚合暂未实现 — KPI 卡显示 "—"。日颗粒度图表仍按所选范围展示。如需查看 KPI 数值，请把 From 和 To 选为同一周。';
+}
+
+/** Format a YYYY-MM-DD month-end as a human label, e.g. '2026-03-31' → '2026-03 March'. */
+function formatMonthLabel(snapshotDate) {
+  if (!snapshotDate) return '---';
+  const [y, m] = snapshotDate.split('-');
+  const names = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  return `${y}-${m} ${names[parseInt(m, 10) - 1] || ''}`;
+}
+
+/** Switch between weekly and monthly granularity. */
+async function setGranularity(g) {
+  if (g === currentGranularity) return;
+  currentGranularity = g;
+
+  // Toggle button styling
+  const wkBtn = document.getElementById('gran-weekly');
+  const moBtn = document.getElementById('gran-monthly');
+  wkBtn.className = g === 'weekly'
+    ? 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all'
+    : 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
+  moBtn.className = g === 'monthly'
+    ? 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all'
+    : 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
+
+  // Show/hide control rows
+  document.getElementById('weekly-controls').style.display = g === 'weekly' ? '' : 'none';
+  document.getElementById('monthly-controls').style.display = g === 'monthly' ? '' : 'none';
+
+  if (g === 'monthly') {
+    if (availableMonths.length === 0) {
+      await loadMonths();
+    }
+    if (!selectedStartMonth && availableMonths.length) selectedStartMonth = availableMonths[0];
+    if (!selectedEndMonth && availableMonths.length) selectedEndMonth = availableMonths[0];
+    document.getElementById('month-start').value = selectedStartMonth;
+    document.getElementById('month-end').value = selectedEndMonth;
+    updatePeriodHeader();
+    fetchAggregatedData();
+  } else {
+    updatePeriodHeader();
+    fetchAggregatedData();
+  }
+}
+
+/** Load available month snapshots from backend and populate both dropdowns. */
+async function loadMonths() {
+  try {
+    const res = await fetch(`${API}/panels/${PRODUCT_ID}/months`).then(r => r.json());
+    availableMonths = (res.data && res.data.months) || [];
+  } catch (err) {
+    console.error('Failed to load months:', err);
+    availableMonths = [];
+  }
+  for (const id of ['month-start', 'month-end']) {
+    const sel = document.getElementById(id);
+    if (!sel) continue;
+    sel.innerHTML = '';
+    for (const m of availableMonths) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = formatMonthLabel(m);
+      sel.appendChild(opt);
+    }
+  }
+}
+
+/** Month range dropdown change handler — both From and To go through this. */
+function onMonthRangeChange() {
+  const startEl = document.getElementById('month-start');
+  const endEl = document.getElementById('month-end');
+  let s = startEl.value;
+  let e = endEl.value;
+  // Enforce start <= end. availableMonths is newest-first, so "earlier month"
+  // = later index. If user picks start later than end (in chronological
+  // terms), swap.
+  if (s && e && s > e) {
+    // s is a later month-end date than e — swap so start is earlier
+    [s, e] = [e, s];
+    startEl.value = s;
+    endEl.value = e;
+  }
+  selectedStartMonth = s;
+  selectedEndMonth = e;
+  highlightActiveMonthPreset();
+  updatePeriodHeader();
+  fetchAggregatedData();
+}
+
+/** Quick preset: select the last N months (3/6/12/'all'). */
+function setMonthPreset(n) {
+  if (!availableMonths.length) return;
+  selectedEndMonth = availableMonths[0]; // newest first
+  if (n === 'all') {
+    selectedStartMonth = availableMonths[availableMonths.length - 1];
+  } else {
+    selectedStartMonth = availableMonths[Math.min(n - 1, availableMonths.length - 1)];
+  }
+  document.getElementById('month-start').value = selectedStartMonth;
+  document.getElementById('month-end').value = selectedEndMonth;
+  highlightActiveMonthPreset();
+  updatePeriodHeader();
+  fetchAggregatedData();
+}
+
+/** Visually mark the month preset button matching the current range, if any. */
+function highlightActiveMonthPreset() {
+  const presets = [{ id: 'preset-3m', n: 3 }, { id: 'preset-6m', n: 6 }, { id: 'preset-12m', n: 12 }, { id: 'preset-allm', n: 'all' }];
+  // Compute current span (months selected). Indexes in availableMonths.
+  const startIdx = availableMonths.indexOf(selectedStartMonth);
+  const endIdx = availableMonths.indexOf(selectedEndMonth);
+  const span = (startIdx >= 0 && endIdx >= 0) ? (startIdx - endIdx + 1) : 0;
+  const isAll = startIdx === availableMonths.length - 1 && endIdx === 0;
+  for (const p of presets) {
+    const btn = document.getElementById(p.id);
+    if (!btn) continue;
+    const active = (p.n === 'all' && isAll) || (p.n !== 'all' && span === p.n && endIdx === 0);
+    btn.className = active
+      ? 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all'
+      : 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
+  }
+}
+
 /** Fetch backend-aggregated data for the selected date range and re-render */
 async function fetchAggregatedData() {
   const { startDate, endDate } = getSelectedDateRange();
-  const qs = `startDate=${startDate}&endDate=${endDate}`;
+  console.log('[Q] fetchAggregatedData granularity=' + currentGranularity, { startDate, endDate, selectedStartWeek, selectedEndWeek, selectedStartMonth, selectedEndMonth });
+  if (!startDate || !endDate) {
+    console.warn('[Q] fetchAggregatedData: missing startDate/endDate — abort');
+    return;
+  }
   const hasRevenue = !currentProduct || currentProduct.product_type !== 'free_referral';
+  const baseQs = `startDate=${startDate}&endDate=${endDate}`;
+
+  // Build a 5-fetch batch for a given query string.
+  const fetchBatch = (qs) => [
+    fetch(`${API}/panels/${PRODUCT_ID}/overview?${qs}`).then(r => r.json()),
+    fetch(`${API}/panels/${PRODUCT_ID}/funnel?${qs}&attribution=${encodeURIComponent(currentFunnelAttribution)}`).then(r => r.json()),
+    hasRevenue ? fetch(`${API}/panels/${PRODUCT_ID}/revenue?${qs}`).then(r => r.json()) : Promise.resolve({ data: [] }),
+    fetch(`${API}/panels/${PRODUCT_ID}/engagement?${qs}`).then(r => r.json()),
+    hasRevenue ? fetch(`${API}/panels/${PRODUCT_ID}/addon-content?${qs}`).then(r => r.json()) : Promise.resolve({ data: [] }),
+  ];
 
   try {
-    const fetches = [
-      fetch(`${API}/panels/${PRODUCT_ID}/overview?${qs}`).then(r => r.json()),
-      fetch(`${API}/panels/${PRODUCT_ID}/funnel?${qs}&attribution=${encodeURIComponent(currentFunnelAttribution)}`).then(r => r.json()),
-      hasRevenue ? fetch(`${API}/panels/${PRODUCT_ID}/revenue?${qs}`).then(r => r.json()) : Promise.resolve({ data: [] }),
-      fetch(`${API}/panels/${PRODUCT_ID}/engagement?${qs}`).then(r => r.json()),
-      hasRevenue ? fetch(`${API}/panels/${PRODUCT_ID}/addon-content?${qs}`).then(r => r.json()) : Promise.resolve({ data: [] }),
-    ];
-    const [overviewRes, funnelRes, revenueRes, engRes, addonRes] = await Promise.all(fetches);
+    // Weekly fetch always — its ts_* daily series feeds the charts regardless
+    // of granularity selection. In monthly mode we also fetch the monthly
+    // rows in parallel; monthly carries the natural-month KPI scalars/JSON,
+    // weekly carries the daily curves to draw beneath them.
+    const weeklyP = Promise.all(fetchBatch(baseQs));
+    const monthlyP = currentGranularity === 'monthly'
+      ? Promise.all(fetchBatch(`${baseQs}&granularity=monthly`))
+      : Promise.resolve([null, null, null, null, null]);
+    const [weekly, monthly] = await Promise.all([weeklyP, monthlyP]);
 
-    allData.overview = (overviewRes.data || [])[0] || null;
-    allData.funnel = (funnelRes.data || [])[0] || null;
-    allData.revenue = (revenueRes.data || [])[0] || null;
-    allData.engagement = (engRes.data || [])[0] || null;
-    allData.addon = (addonRes.data || [])[0] || null;
+    const wkRows = {
+      overview: (weekly[0]?.data || [])[0] || null,
+      funnel: (weekly[1]?.data || [])[0] || null,
+      revenue: (weekly[2]?.data || [])[0] || null,
+      engagement: (weekly[3]?.data || [])[0] || null,
+      addon: (weekly[4]?.data || [])[0] || null,
+    };
+    const moRows = currentGranularity === 'monthly' ? {
+      overview: (monthly[0]?.data || [])[0] || null,
+      funnel: (monthly[1]?.data || [])[0] || null,
+      revenue: (monthly[2]?.data || [])[0] || null,
+      engagement: (monthly[3]?.data || [])[0] || null,
+      addon: (monthly[4]?.data || [])[0] || null,
+    } : null;
+
+    // Fields to graft from weekly aggregation onto a monthly row: time series
+    // + cohort/breakdown JSON columns. These feed charts/tables, not KPI cards.
+    const GRAFT_KEYS_PREFIX = ['ts_'];
+    const GRAFT_KEYS_EXACT = new Set([
+      'surface_totals', 'surface_rates', 'top_countries',
+      'retention_weekly_7d', 'retention_weekly_30d',
+      'retention_monthly_7d', 'retention_monthly_30d',
+      'addon_items', 'entitlement_sources',
+    ]);
+    function graftTs(target, source) {
+      if (!target || !source) return target;
+      for (const k of Object.keys(source)) {
+        const isTs = GRAFT_KEYS_PREFIX.some(p => k.startsWith(p));
+        if (isTs || GRAFT_KEYS_EXACT.has(k)) {
+          if (source[k] != null) target[k] = source[k];
+        }
+      }
+      return target;
+    }
+
+    if (currentGranularity === 'monthly' && moRows && isSingleUnit()) {
+      // Single month: monthly row provides KPI scalars + kpis JSON;
+      // weekly aggregation provides daily ts_* for charts.
+      for (const p of ['overview', 'funnel', 'revenue', 'engagement', 'addon']) {
+        allData[p] = graftTs(moRows[p], wkRows[p]) || wkRows[p];
+      }
+      console.log('[Q] merge=single-month', { funnel_ts_len: (allData.funnel?.ts_funnel||[]).length, revenue_ts_len: (allData.revenue?.ts_total_revenue||[]).length });
+    } else {
+      // Weekly mode OR multi-month — use weekly aggregation as the base.
+      // For multi-month, maskKpisIfMulti will null out scalar/KPI values
+      // below; ts_* from the multi-week aggregation remains as chart data.
+      allData.overview = wkRows.overview;
+      allData.funnel = wkRows.funnel;
+      allData.revenue = wkRows.revenue;
+      allData.engagement = wkRows.engagement;
+      allData.addon = wkRows.addon;
+      console.log('[Q] merge=' + (currentGranularity === 'monthly' ? 'multi-month' : 'weekly') + ' weekly-base', { funnel_ts_len: (allData.funnel?.ts_funnel||[]).length, revenue_ts_len: (allData.revenue?.ts_total_revenue||[]).length });
+    }
+
+    // Multi-period selection: cross-week/month KPI aggregation isn't trustworthy,
+    // so zero out scalars + kpis so cards render "—" and surface a banner.
+    maskKpisIfMulti();
+    updateMultiPeriodNotice();
 
     updatePeriodHeader();
 
+    console.log('[Q] re-render fired for panels:', Object.keys(chartsInited).filter(k => chartsInited[k]));
     for (const name of Object.keys(chartsInited)) {
       if (chartsInited[name]) {
         renderPanel(name);
       }
     }
   } catch (err) {
-    console.error('Failed to fetch aggregated data:', err);
+    console.error('[Q] Failed to fetch aggregated data:', err);
   }
 }
 
@@ -808,9 +1160,26 @@ async function setFunnelAttribution(attr) {
     ltBtn.className = 'tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all';
   }
   const { startDate, endDate } = getSelectedDateRange();
+  const baseQs = `startDate=${startDate}&endDate=${endDate}&attribution=${encodeURIComponent(attr)}`;
   try {
-    const res = await fetch(`${API}/panels/${PRODUCT_ID}/funnel?startDate=${startDate}&endDate=${endDate}&attribution=${encodeURIComponent(attr)}`).then(r => r.json());
-    allData.funnel = (res.data || [])[0] || null;
+    const weeklyP = fetch(`${API}/panels/${PRODUCT_ID}/funnel?${baseQs}`).then(r => r.json());
+    const monthlyP = currentGranularity === 'monthly'
+      ? fetch(`${API}/panels/${PRODUCT_ID}/funnel?${baseQs}&granularity=monthly`).then(r => r.json())
+      : Promise.resolve(null);
+    const [wk, mo] = await Promise.all([weeklyP, monthlyP]);
+    const wkRow = (wk?.data || [])[0] || null;
+    const moRow = (mo?.data || [])[0] || null;
+    if (currentGranularity === 'monthly' && moRow && isSingleUnit()) {
+      // Graft weekly ts_funnel/ts_conversion/ts_wishlist_* onto monthly KPIs.
+      const GRAFT = new Set(['ts_funnel','ts_conversion','ts_wishlist_90d','ts_wishlist','surface_totals','surface_rates']);
+      if (wkRow) for (const k of Object.keys(wkRow)) {
+        if (GRAFT.has(k) && wkRow[k] != null) moRow[k] = wkRow[k];
+      }
+      allData.funnel = moRow;
+    } else {
+      allData.funnel = wkRow;
+    }
+    maskKpisIfMulti();
     renderFunnel();
   } catch (err) {
     console.error('Failed to fetch funnel data:', err);
@@ -1913,9 +2282,12 @@ function updateProductHeader() {
 function onProductChange() {
   const select = document.getElementById('product-select');
   PRODUCT_ID = select.value;
-  // Reset charts and reload
+  // Reset charts + monthly cache (different product has different month list)
   chartsInited = {};
   Object.keys(_pendingChartRenders).forEach(k => delete _pendingChartRenders[k]);
+  availableMonths = [];
+  selectedStartMonth = '';
+  selectedEndMonth = '';
   loadAll();
 }
 
@@ -1946,7 +2318,25 @@ async function loadAll() {
     // Build week dropdowns
     buildWeekDropdowns(weekDates);
 
-    // Fetch aggregated data for default selection (latest week)
+    // If we're in monthly mode (operator was viewing a different product in
+    // monthly view and just switched), re-initialise the month picker for
+    // the new product before fetching — otherwise selectedStartMonth stays
+    // empty, isSingleUnit() returns false, maskKpisIfMulti() nulls every
+    // scalar and the page looks like "no data for this product".
+    if (currentGranularity === 'monthly') {
+      await loadMonths();
+      if (availableMonths.length && !selectedStartMonth) {
+        selectedStartMonth = availableMonths[0];
+        selectedEndMonth = availableMonths[0];
+        const startEl = document.getElementById('month-start');
+        const endEl = document.getElementById('month-end');
+        if (startEl) startEl.value = selectedStartMonth;
+        if (endEl) endEl.value = selectedEndMonth;
+        highlightActiveMonthPreset();
+      }
+    }
+
+    // Fetch aggregated data for default selection (latest week or month)
     await fetchAggregatedData();
 
     // Update sync time
@@ -1957,7 +2347,7 @@ async function loadAll() {
 
     // Render the currently visible panel (or default to funnel)
     const visiblePanel = ['overview','funnel','revenue','engagement','addon']
-      .find(p => !document.getElementById('panel-' + p).classList.contains('hidden')) || 'funnel';
+      .find(p => !document.getElementById('panel-' + p).classList.contains('hidden')) || 'overview';
     showPanel(visiblePanel);
 
   } catch (err) {
@@ -2151,73 +2541,330 @@ function toggleSchedulePanel() {
 }
 
 function onScheduleModeChange() {
-  const mode = document.getElementById('sched-mode').value;
-  document.getElementById('sched-day-wrap').style.display = mode === 'weekly' ? 'flex' : 'none';
+  // Legacy stub: the old single-row scheduler form is gone; this is now a
+  // multi-task panel. Kept as a no-op so any cached HTML referencing it is safe.
+}
+
+// ── Multi-task scheduler UI ──────────────────────────────────────────────────
+
+const DOW_LABELS_CN = ['周日','周一','周二','周三','周四','周五','周六'];
+const CADENCE_LABELS_CN = { daily: '每日', weekly: '每周', monthly: '每月' };
+
+function describeTask(t) {
+  const hhmm = String(t.hour).padStart(2,'0') + ':' + String(t.minute).padStart(2,'0');
+  if (t.cadence === 'daily') return `每日 ${hhmm}`;
+  if (t.cadence === 'weekly') return `每周${DOW_LABELS_CN[t.day_of_week ?? 1]} ${hhmm}`;
+  return `每月 ${t.day_of_month ?? 1} 号 ${hhmm}`;
+}
+
+function statusBadgeColor(s) {
+  if (s === 'success') return 'text-green-400';
+  if (s === 'partial') return 'text-yellow-400';
+  if (s === 'rate-limited' || s === 'error') return 'text-red-400';
+  if (s === 'skipped') return 'text-gray-500';
+  return 'text-gray-400';
 }
 
 async function loadScheduleConfig() {
   try {
     const res = await fetch(`${API}/scrape/scheduler`).then(r => r.json());
     if (!res.ok) return;
-
-    const cfg = res.config;
-    document.getElementById('sched-enabled').checked = cfg.enabled;
-    document.getElementById('sched-mode').value = cfg.mode;
-    document.getElementById('sched-day').value = cfg.day_of_week;
-    document.getElementById('sched-time').value =
-      String(cfg.hour).padStart(2,'0') + ':' + String(cfg.minute).padStart(2,'0');
-    onScheduleModeChange();
-
-    // Status display
+    renderTaskColumns(res.tasks || []);
     const statusEl = document.getElementById('schedule-status');
     if (res.running) {
-      statusEl.innerHTML = '<span class="text-yellow-400">Running...</span>';
+      statusEl.innerHTML = '<span class="text-yellow-400">采集中…</span>';
     } else if (res.lastRun) {
       const t = new Date(res.lastRun.at).toLocaleString();
-      const color = res.lastRun.status === 'success' ? 'text-green-400' : 'text-red-400';
-      statusEl.innerHTML = `Last run: <span class="${color}">${res.lastRun.status}</span> at ${t}`;
+      statusEl.innerHTML = `上次: <span class="${statusBadgeColor(res.lastRun.status)}">${res.lastRun.status}</span> · ${t}`;
+    } else {
+      statusEl.innerHTML = '';
+    }
+  } catch (err) {
+    console.error('loadScheduleConfig failed', err);
+  }
+}
+
+function renderTaskColumns(tasks) {
+  const cols = { weekly: [], monthly: [] };
+  for (const t of tasks) {
+    if (t.granularity === 'weekly') cols.weekly.push(t);
+    else cols.monthly.push(t);
+  }
+  for (const [gran, list] of Object.entries(cols)) {
+    const host = document.getElementById('sched-tasks-' + gran);
+    if (!host) continue;
+    if (list.length === 0) {
+      host.innerHTML = '<div class="text-gray-500 italic">无任务，点 + 新增</div>';
+      continue;
+    }
+    host.innerHTML = list.map(t => {
+      const nextTxt = t.nextRun ? new Date(t.nextRun).toLocaleString() : '—';
+      const lastTxt = t.last_run_at ? new Date(t.last_run_at).toLocaleString() : '—';
+      const lastStatus = t.last_run_status ? `<span class="${statusBadgeColor(t.last_run_status)}">${t.last_run_status}</span>` : '<span class="text-gray-500">—</span>';
+      const enabledBadge = t.enabled
+        ? '<span class="text-green-400">✓ enabled</span>'
+        : '<span class="text-gray-500">○ disabled</span>';
+      return `
+        <div class="border border-gray-800 rounded p-2 bg-gray-900/40">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex-1 min-w-0">
+              <div class="text-gray-200 font-medium">${escapeHtml(describeTask(t))}</div>
+              <div class="text-gray-500 mt-0.5">${escapeHtml(t.label || '')}</div>
+              <div class="text-gray-500 mt-1">下次: ${escapeHtml(nextTxt)}</div>
+              <div class="text-gray-500">上次: ${lastStatus} · ${escapeHtml(lastTxt)}</div>
+            </div>
+            <div class="flex flex-col gap-1 items-end">
+              <span class="text-[10px]">${enabledBadge}</span>
+              <div class="flex gap-1">
+                <button onclick="fireTaskNow(${t.id})" class="text-[10px] px-1.5 py-0.5 rounded bg-green-700 hover:bg-green-600 text-white" title="按此 task 的 granularity 立即跑一次">▶ 立即触发</button>
+                <button onclick="toggleTask(${t.id}, ${t.enabled ? 0 : 1})" class="text-[10px] px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-300">${t.enabled ? '停用' : '启用'}</button>
+                <button onclick="editTask(${t.id})" class="text-[10px] px-1.5 py-0.5 rounded bg-blue-900/40 hover:bg-blue-800/60 text-blue-300">编辑</button>
+                <button onclick="deleteTask(${t.id})" class="text-[10px] px-1.5 py-0.5 rounded bg-red-900/40 hover:bg-red-800/60 text-red-300">删</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+}
+
+let _editingTaskId = null;
+
+function openTaskEditor(granularity, existing) {
+  _editingTaskId = existing?.id ?? null;
+  document.getElementById('task-id').value = existing?.id ?? '';
+  document.getElementById('task-granularity').value = granularity;
+  document.getElementById('task-editor-title').textContent = existing
+    ? `编辑任务 #${existing.id}（${granularity === 'weekly' ? '周维度' : '月维度'}）`
+    : `新建任务（${granularity === 'weekly' ? '周维度' : '月维度'}）`;
+  // Defaults / restore
+  document.getElementById('task-cadence').value = existing?.cadence ?? (granularity === 'monthly' ? 'monthly' : 'daily');
+  document.getElementById('task-dow').value = String(existing?.day_of_week ?? 1);
+  document.getElementById('task-dom').value = String(existing?.day_of_month ?? 1);
+  const hh = String(existing?.hour ?? 3).padStart(2,'0');
+  const mm = String(existing?.minute ?? 0).padStart(2,'0');
+  document.getElementById('task-time').value = `${hh}:${mm}`;
+  document.getElementById('task-label').value = existing?.label ?? '';
+  onTaskCadenceChange();
+  document.getElementById('task-editor').classList.remove('hidden');
+}
+
+function closeTaskEditor() {
+  document.getElementById('task-editor').classList.add('hidden');
+  _editingTaskId = null;
+}
+
+function onTaskCadenceChange() {
+  const c = document.getElementById('task-cadence').value;
+  document.getElementById('task-dow-wrap').style.display = c === 'weekly' ? '' : 'none';
+  document.getElementById('task-dom-wrap').style.display = c === 'monthly' ? '' : 'none';
+}
+
+async function editTask(id) {
+  const res = await fetch(`${API}/scrape/scheduler/tasks`).then(r => r.json());
+  const task = (res.data || []).find(t => t.id === id);
+  if (!task) return;
+  openTaskEditor(task.granularity, task);
+}
+
+async function toggleTask(id, newEnabled) {
+  try {
+    await fetch(`${API}/scrape/scheduler/tasks/${id}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !!newEnabled }),
+    });
+    loadScheduleConfig();
+  } catch (err) { console.error(err); }
+}
+
+async function deleteTask(id) {
+  if (!confirm(`删除任务 #${id}?`)) return;
+  try {
+    await fetch(`${API}/scrape/scheduler/tasks/${id}`, { method: 'DELETE' });
+    loadScheduleConfig();
+  } catch (err) { console.error(err); }
+}
+
+/**
+ * Fire a configured task right now via the new
+ * POST /api/scrape/scheduler/tasks/:id/run endpoint. Same code path as the
+ * scheduled timer fire — re-uses task.granularity to pick weekly vs monthly
+ * collection and records last_run_* back to the task.
+ */
+async function fireTaskNow(id) {
+  if (!confirm(`立即触发任务 #${id}?\n后台运行 30-60 分钟，结果会写到该任务的 last_run_*。`)) return;
+  try {
+    const httpRes = await fetch(`${API}/scrape/scheduler/tasks/${id}/run`, { method: 'POST' });
+    const res = await httpRes.json();
+    if (res.ok) {
+      showToast(`任务 #${id} 已开始执行（后台），结束时这一行的"上次"会更新；如果失败顶部会有持久横幅`, 'success');
+      // Successful kick: clear any old dismiss state so the next failure
+      // (if any) shows the banner anew.
+      _bannerDismissedFor = null;
+    } else {
+      // Manual preflight rejection (409 running / 429 cooldown / 404 task
+      // missing) is treated as a banner-grade error — operators need this
+      // info while they decide what to do next, not a 6s toast.
+      showSchedulerErrorBanner({
+        status: httpRes.status === 429 ? 'rate-limited' : 'error',
+        detail: `手动触发任务 #${id} 被拒绝：${res.error || 'unknown'}`,
+        at: new Date().toISOString(),
+        taskId: id,
+      });
+    }
+    loadScheduleConfig();
+  } catch (err) {
+    console.error(err);
+    showSchedulerErrorBanner({
+      status: 'error',
+      detail: `手动触发任务 #${id} 网络/前端错误：${err.message}`,
+      at: new Date().toISOString(),
+      taskId: id,
+    });
+  }
+}
+
+/**
+ * Lightweight toast. Pops a colored banner at top-right that auto-dismisses.
+ * Used for fire confirmations and scheduler error reports.
+ */
+function showToast(message, kind = 'info', durationMs = 6000) {
+  const host = document.getElementById('toast-host') || (() => {
+    const div = document.createElement('div');
+    div.id = 'toast-host';
+    div.style.cssText = 'position:fixed;top:64px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;max-width:420px';
+    document.body.appendChild(div);
+    return div;
+  })();
+  const colors = {
+    success: 'bg-green-900/80 border-green-600/60 text-green-100',
+    error:   'bg-red-900/80 border-red-600/60 text-red-100',
+    warn:    'bg-amber-900/80 border-amber-600/60 text-amber-100',
+    info:    'bg-gray-800/90 border-gray-600/60 text-gray-100',
+  };
+  const el = document.createElement('div');
+  el.className = `rounded-lg border px-4 py-2.5 text-xs shadow-lg ${colors[kind] || colors.info}`;
+  el.textContent = message;
+  host.appendChild(el);
+  setTimeout(() => { el.style.transition = 'opacity 0.4s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 500); }, durationMs);
+}
+
+/**
+ * Show / hide / update the persistent error banner. Source of truth for
+ * scheduled-run and manual-fire failures alike (both write to the same
+ * scheduler `lastRun` state). The banner stays visible until either:
+ *   - the operator dismisses it with the ✕ button, OR
+ *   - the next run flips to success (in which case it auto-hides).
+ */
+let _bannerDismissedFor = null;  // 'at' timestamp the user dismissed
+
+function showSchedulerErrorBanner(lastRun) {
+  const banner = document.getElementById('scheduler-error-banner');
+  if (!banner) return;
+  const detailEl = document.getElementById('scheduler-error-detail');
+  const metaEl = document.getElementById('scheduler-error-meta');
+  const statusLabel = ({ 'error': '错误', 'rate-limited': '限流冷却', 'partial': '部分失败' })[lastRun.status] || lastRun.status;
+  detailEl.textContent = `[${statusLabel}] ${lastRun.detail || '（无详情）'}`;
+  metaEl.textContent = `于 ${new Date(lastRun.at).toLocaleString()}` + (lastRun.taskId ? ` · 任务 #${lastRun.taskId}` : '');
+  // Color tweak by severity
+  banner.classList.remove('bg-amber-900/30','border-amber-700/40','text-amber-100');
+  banner.classList.remove('bg-red-900/30','border-red-700/40','text-red-100');
+  if (lastRun.status === 'partial') {
+    banner.classList.add('bg-amber-900/30','border-amber-700/40','text-amber-100');
+  } else {
+    banner.classList.add('bg-red-900/30','border-red-700/40','text-red-100');
+  }
+  banner.style.display = '';
+}
+
+function hideSchedulerErrorBanner() {
+  const banner = document.getElementById('scheduler-error-banner');
+  if (banner) banner.style.display = 'none';
+}
+
+function dismissSchedulerErrorBanner() {
+  // Remember which run was dismissed so the poller doesn't immediately re-show
+  // the same failure. A NEW lastRun.at will clear this and (if also failed)
+  // re-show the banner.
+  _bannerDismissedFor = window._lastSchedulerRunAt || null;
+  hideSchedulerErrorBanner();
+}
+
+/**
+ * Poll /api/scrape/scheduler every 30s. Drives both the persistent error
+ * banner and (for transient signals like "task fired" or success after
+ * failure) low-key toasts.
+ */
+async function pollSchedulerHealth() {
+  try {
+    const res = await fetch(`${API}/scrape/scheduler`).then(r => r.json());
+    if (!res.ok) return;
+    const lr = res.lastRun;
+
+    if (lr) {
+      window._lastSchedulerRunAt = lr.at;
+      const isFailure = ['error', 'rate-limited', 'partial'].includes(lr.status);
+
+      if (isFailure) {
+        // Always render the banner (unless the operator has explicitly
+        // dismissed THIS run). Subsequent polls just update detail text.
+        if (_bannerDismissedFor !== lr.at) {
+          showSchedulerErrorBanner(lr);
+        }
+      } else if (lr.status === 'success') {
+        // Auto-hide on the first successful run we observe.
+        hideSchedulerErrorBanner();
+        _bannerDismissedFor = null;
+      }
     }
 
-    const nextEl = document.getElementById('schedule-next');
-    if (cfg.enabled && res.nextRun) {
-      nextEl.textContent = 'Next: ' + new Date(res.nextRun).toLocaleString();
-    } else {
-      nextEl.textContent = cfg.enabled ? '' : 'Disabled';
+    // If schedule panel is open, refresh its contents quietly so the task
+    // rows update with new last_run_status / next-fire times.
+    if (!document.getElementById('schedule-panel').classList.contains('hidden')) {
+      renderTaskColumns(res.tasks || []);
     }
   } catch (_) {}
 }
+// Light cadence: every 30s. Page open + scrape running = 60 polls/hour ≈ free.
+setInterval(pollSchedulerHealth, 30_000);
+window.addEventListener('load', () => setTimeout(pollSchedulerHealth, 2_000));
 
-let _saveDebounce = null;
-async function saveScheduleConfig() {
-  clearTimeout(_saveDebounce);
-  _saveDebounce = setTimeout(async () => {
-    const time = document.getElementById('sched-time').value.split(':');
-    const body = {
-      enabled: document.getElementById('sched-enabled').checked,
-      mode: document.getElementById('sched-mode').value,
-      day_of_week: parseInt(document.getElementById('sched-day').value),
-      hour: parseInt(time[0]) || 0,
-      minute: parseInt(time[1]) || 0,
-    };
+async function saveTask() {
+  const cadence = document.getElementById('task-cadence').value;
+  const granularity = document.getElementById('task-granularity').value;
+  const time = document.getElementById('task-time').value.split(':');
+  const body = {
+    granularity,
+    cadence,
+    hour: parseInt(time[0]) || 0,
+    minute: parseInt(time[1]) || 0,
+    label: document.getElementById('task-label').value || null,
+    enabled: 1,
+  };
+  if (cadence === 'weekly') body.day_of_week = parseInt(document.getElementById('task-dow').value);
+  if (cadence === 'monthly') body.day_of_month = parseInt(document.getElementById('task-dom').value);
 
-    try {
-      const res = await fetch(`${API}/scrape/scheduler`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }).then(r => r.json());
-
-      if (res.ok) {
-        const nextEl = document.getElementById('schedule-next');
-        if (res.config.enabled && res.nextRun) {
-          nextEl.textContent = 'Next: ' + new Date(res.nextRun).toLocaleString();
-        } else {
-          nextEl.textContent = 'Disabled';
-        }
-      }
-    } catch (_) {}
-  }, 300);
+  try {
+    const url = _editingTaskId
+      ? `${API}/scrape/scheduler/tasks/${_editingTaskId}`
+      : `${API}/scrape/scheduler/tasks`;
+    const method = _editingTaskId ? 'PUT' : 'POST';
+    const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+    if (!res.ok) {
+      alert('保存失败: ' + (res.error || 'unknown'));
+      return;
+    }
+    closeTaskEditor();
+    loadScheduleConfig();
+  } catch (err) {
+    console.error('saveTask', err);
+    alert('保存失败: ' + err.message);
+  }
 }
+
+// Legacy stub kept so any external caller doesn't error.
+function saveScheduleConfig() {}
 
 // Handle resize — covers single-product page (chart-*) and compare-analysis
 // page (compare-a-echarts, compare-b-*-{free,paid,scatter}).

@@ -36,6 +36,26 @@ const PANEL_TABLES: Record<PanelName, string> = {
   engagement: 'panel_engagement',
 };
 
+type Granularity = 'weekly' | 'monthly';
+
+/**
+ * Parse ?granularity=weekly|monthly. Defaults to 'weekly'. Anything else also
+ * falls back to weekly so old callers keep working.
+ */
+function parseGranularity(req: Request): Granularity {
+  return (req.query.granularity as string) === 'monthly' ? 'monthly' : 'weekly';
+}
+
+/**
+ * Filter raw model rows to the requested granularity. period_days=7 is the
+ * canonical weekly snapshot; period_days in [28,31] is the monthly aggregate
+ * scraped by the no-CSV monthly path (see feedback_monthly_no_csv.md).
+ */
+function filterByGranularity<T extends { period_days?: number }>(rows: T[], g: Granularity): T[] {
+  if (g === 'monthly') return rows.filter(r => (r.period_days ?? 7) >= 28 && (r.period_days ?? 7) <= 31);
+  return rows.filter(r => (r.period_days ?? 7) === 7);
+}
+
 /**
  * Validate productId exists, return 404 if not
  */
@@ -107,6 +127,55 @@ router.get('/:productId/weeks', (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/panels/:productId/months
+ * Returns available monthly snapshot dates (period_days in 28..31) for a
+ * product across all panels. Mirror of /weeks for the monthly granularity.
+ * Response: { ok: true, data: { months: string[], earliest, latest, count } }
+ */
+router.get('/:productId/months', (req: Request, res: Response) => {
+  const productId = validateProduct(req, res);
+  if (!productId) return;
+
+  try {
+    const panel = req.query.panel as string | undefined;
+    let months: string[];
+    if (panel && panel in PANEL_TABLES) {
+      const table = PANEL_TABLES[panel as PanelName];
+      const rows = getDb()
+        .prepare(`SELECT DISTINCT snapshot_date FROM ${table} WHERE product_id=? AND period_days BETWEEN 28 AND 31 ORDER BY snapshot_date DESC`)
+        .all(productId) as { snapshot_date: string }[];
+      months = rows.map(r => r.snapshot_date);
+    } else {
+      const rows = getDb()
+        .prepare(`
+          SELECT DISTINCT snapshot_date FROM (
+            SELECT snapshot_date FROM panel_overview      WHERE product_id=? AND period_days BETWEEN 28 AND 31
+            UNION SELECT snapshot_date FROM panel_funnel       WHERE product_id=? AND period_days BETWEEN 28 AND 31
+            UNION SELECT snapshot_date FROM panel_revenue      WHERE product_id=? AND period_days BETWEEN 28 AND 31
+            UNION SELECT snapshot_date FROM panel_addon_content WHERE product_id=? AND period_days BETWEEN 28 AND 31
+            UNION SELECT snapshot_date FROM panel_engagement   WHERE product_id=? AND period_days BETWEEN 28 AND 31
+          ) ORDER BY snapshot_date DESC
+        `)
+        .all(productId, productId, productId, productId, productId) as { snapshot_date: string }[];
+      months = rows.map(r => r.snapshot_date);
+    }
+    res.json({
+      ok: true,
+      data: {
+        months,
+        earliest: months[months.length - 1] || null,
+        latest: months[0] || null,
+        count: months.length,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error('Get months error', { message });
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
  * GET /api/panels/:productId/all
  * Get all panel data for a product.
  * Supports ?startDate=&endDate= for backend aggregation.
@@ -117,47 +186,56 @@ router.get('/:productId/all', (req: Request, res: Response) => {
 
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
+  const granularity = parseGranularity(req);
   // Default funnel attribution to event-surface (matches the single-product
   // page default). Without this, FunnelModel returns BOTH attributions and
   // aggregateSnapshots picks one nondeterministically — see 2026-05-08
-  // review #4.
+  // review #4. Monthly funnel is event-surface only by policy anyway.
   const funnelAttribution = (req.query.funnelAttribution as string | undefined) || 'event surface';
+
+  function pick<T>(rows: T[], range?: { startDate: string; endDate: string }): T[] {
+    const filtered = filterByGranularity(rows as any[], granularity);
+    if (granularity === 'monthly' || !range) return filtered as T[];
+    const agg = aggregateSnapshots(filtered, range);
+    return (agg ? [agg] : []) as T[];
+  }
 
   try {
     if (startDate && endDate) {
       const range = { startDate, endDate };
-      const overview = aggregateSnapshots(OverviewModel.findByDateRange(productId, startDate, endDate), range);
-      const funnel = aggregateSnapshots(FunnelModel.findByDateRange(productId, startDate, endDate, funnelAttribution), range);
-      const revenue = aggregateSnapshots(RevenueModel.findByDateRange(productId, startDate, endDate), range);
-      const addonContent = aggregateSnapshots(AddonContentModel.findByDateRange(productId, startDate, endDate), range);
-      const engagement = aggregateSnapshots(EngagementModel.findByDateRange(productId, startDate, endDate), range);
+      const overview = pick(OverviewModel.findByDateRange(productId, startDate, endDate), range);
+      const funnel = pick(FunnelModel.findByDateRange(productId, startDate, endDate, funnelAttribution), range);
+      const revenue = pick(RevenueModel.findByDateRange(productId, startDate, endDate), range);
+      const addonContent = pick(AddonContentModel.findByDateRange(productId, startDate, endDate), range);
+      const engagement = pick(EngagementModel.findByDateRange(productId, startDate, endDate), range);
 
       res.json({
         ok: true,
         data: {
-          overview: overview ? [overview] : [],
-          funnel: funnel ? [funnel] : [],
-          revenue: revenue ? [revenue] : [],
-          addonContent: addonContent ? [addonContent] : [],
-          engagement: engagement ? [engagement] : [],
+          overview, funnel, revenue, addonContent, engagement,
           _funnelAttribution: funnelAttribution,
+          _granularity: granularity,
         },
       });
     } else {
-      const overview = OverviewModel.find(productId, 1);
-      // Single most-recent snapshot for non-range path: filter by attribution
-      // first, then take latest. find(productId, 1) alone could return the
-      // wrong attribution.
-      const funnel = FunnelModel.find(productId, 4)
+      // No date range: pull recent rows and filter to granularity. Pull more
+      // than 1 since the latest row in DB might be the wrong granularity.
+      const pullN = granularity === 'monthly' ? 24 : 4;
+      const overview = filterByGranularity(OverviewModel.find(productId, pullN), granularity).slice(0, 1);
+      const funnel = filterByGranularity(FunnelModel.find(productId, pullN * 2), granularity)
         .filter((r: any) => r.attribution === funnelAttribution)
         .slice(0, 1);
-      const revenue = RevenueModel.find(productId, 1);
-      const addonContent = AddonContentModel.find(productId, 1);
-      const engagement = EngagementModel.find(productId, 1);
+      const revenue = filterByGranularity(RevenueModel.find(productId, pullN), granularity).slice(0, 1);
+      const addonContent = filterByGranularity(AddonContentModel.find(productId, pullN), granularity).slice(0, 1);
+      const engagement = filterByGranularity(EngagementModel.find(productId, pullN), granularity).slice(0, 1);
 
       res.json({
         ok: true,
-        data: { overview, funnel, revenue, addonContent, engagement, _funnelAttribution: funnelAttribution },
+        data: {
+          overview, funnel, revenue, addonContent, engagement,
+          _funnelAttribution: funnelAttribution,
+          _granularity: granularity,
+        },
       });
     }
   } catch (err) {
@@ -215,18 +293,27 @@ router.get('/:productId/funnel', (req: Request, res: Response) => {
   const attribution = req.query.attribution as string | undefined;
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
+  const granularity = parseGranularity(req);
 
   try {
     let data: any[];
     if (startDate && endDate) {
-      const snapshots = FunnelModel.findByDateRange(productId, startDate, endDate, attribution);
-      const aggregated = aggregateSnapshots(snapshots, { startDate, endDate });
-      data = aggregated ? [aggregated] : [];
+      const snapshots = filterByGranularity(
+        FunnelModel.findByDateRange(productId, startDate, endDate, attribution),
+        granularity,
+      );
+      if (granularity === 'monthly') {
+        data = snapshots;
+      } else {
+        const aggregated = aggregateSnapshots(snapshots, { startDate, endDate });
+        data = aggregated ? [aggregated] : [];
+      }
     } else {
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
-      data = FunnelModel.find(productId, limit, attribution);
+      const pullN = granularity === 'monthly' ? Math.max(limit, 24) : limit;
+      data = filterByGranularity(FunnelModel.find(productId, pullN, attribution), granularity).slice(0, limit);
     }
-    res.json({ ok: true, data, total: data.length });
+    res.json({ ok: true, data, total: data.length, _granularity: granularity });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('Get funnel error', { message });
@@ -267,18 +354,26 @@ function handlePanelGet(req: Request, res: Response, panel: PanelName) {
   const model = PANEL_MODELS[panel];
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
+  const granularity = parseGranularity(req);
 
   try {
     let data: any[];
     if (startDate && endDate) {
-      const snapshots = model.findByDateRange(productId, startDate, endDate);
-      const aggregated = aggregateSnapshots(snapshots, { startDate, endDate });
-      data = aggregated ? [aggregated] : [];
+      const snapshots = filterByGranularity(model.findByDateRange(productId, startDate, endDate), granularity);
+      if (granularity === 'monthly') {
+        // Monthly rows are already the natural-month aggregate (the scrape
+        // ran with date_range = the whole month). No backend aggregation —
+        // pass through as-is.
+        data = snapshots;
+      } else {
+        const aggregated = aggregateSnapshots(snapshots, { startDate, endDate });
+        data = aggregated ? [aggregated] : [];
+      }
     } else {
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 1, 1), 100);
-      data = model.find(productId, limit);
+      data = filterByGranularity(model.find(productId, Math.max(limit, granularity === 'monthly' ? 24 : 1)), granularity).slice(0, limit);
     }
-    res.json({ ok: true, data, total: data.length });
+    res.json({ ok: true, data, total: data.length, _granularity: granularity });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error(`Get ${panel} error`, { message });

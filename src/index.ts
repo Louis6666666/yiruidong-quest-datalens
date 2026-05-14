@@ -13,6 +13,14 @@ import apiRouter from '@routes/index';
 
 const app = express();
 
+// Disable ETag for app-level responses (res.json/res.send). Without this,
+// Express auto-generates a weak ETag on every JSON response — browsers cache
+// it and send If-None-Match on the next request, Express returns 304 with an
+// empty body, and the frontend's `if (!meRes.ok) throw` treats 304 as a hard
+// failure (since fetch `ok` only covers 200–299). Static files keep their
+// own ETag handling via express.static.
+app.set('etag', false);
+
 // CORS — allow all origins in dev
 app.use((_req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -27,6 +35,13 @@ app.use(express.urlencoded({ extended: true }));
 // Health check
 app.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'quest-datalens-backend', env: env.NODE_ENV });
+});
+
+// /api responses are user-specific and auth-gated — never cache them. This
+// also guards against any client/CDN that ignores the ETag-disable above.
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
 });
 
 // API routes

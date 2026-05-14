@@ -40,6 +40,16 @@ export interface FullBackfillProgress {
    * Wallclock duration in ms — set when status leaves 'running'.
    */
   elapsedMs?: number;
+  /**
+   * Per-panel summary populated from the worker's escalation state.
+   * Useful for spotting "product has no data for this panel" vs "fully OK".
+   */
+  panelStatus?: Record<string, import('./types').PanelStatus>;
+  /**
+   * Detailed failure points (panel/attribution/date/reason/detail).
+   * Cap to 100 most recent to keep file size sane.
+   */
+  failurePoints?: import('./types').FailurePoint[];
 }
 
 function ensureProgressDir(): void {
@@ -262,6 +272,10 @@ export async function runProductFullBackfill(opts: FullBackfillOptions): Promise
       status: finalStatus,
       finishedAt: new Date().toISOString(),
       elapsedMs: Date.now() - runStart,
+      panelStatus: productResult?.panelStatus,
+      // Cap failurePoints to the last 100 entries to keep the file size
+      // bounded for ops/UI consumption. Most useful entries are recent.
+      failurePoints: productResult?.failurePoints?.slice(-100),
     };
     writeProgress(finalProgress);
 

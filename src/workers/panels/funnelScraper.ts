@@ -59,6 +59,13 @@ export const FunnelScraper: PanelScraper = {
       };
     } catch (err) {
       if (err instanceof RateLimitError) throw err;
+      // PageUnavailableError = Meta showed an explicit error page (Unable to
+      // Load Content / 404 / etc). Re-throw so the orchestrator's escalation
+      // logic counts this toward the consecutive-fail budget instead of
+      // silently falling back to dashboard JSON capture (which would also
+      // hit the same dead page and waste another ~60s).
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'PageUnavailableError') throw err;
       // Fall back to dashboard JSON capture below.
     }
 

@@ -37,6 +37,7 @@ export const AddonContentScraper: PanelScraper = {
       };
     } catch (err) {
       if (err instanceof RateLimitError) throw err;
+      if (err instanceof Error && err.name === 'PageUnavailableError') throw err;
       // Fall back to dashboard JSON capture below.
     }
 

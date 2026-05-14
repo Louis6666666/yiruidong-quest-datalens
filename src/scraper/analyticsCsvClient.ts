@@ -5,6 +5,7 @@ import { env } from '@config/env';
 import { logger } from '@config/logger';
 import { detectRateLimit, RateLimitError } from './rateLimit';
 import { assertNotCoolingDown, recordMetaAction } from './pacing';
+import { assertPageHealthy } from './pageState';
 import type { Product } from '../types/panels';
 
 export interface CsvDownload {
@@ -270,6 +271,12 @@ export async function openAnalyticsPanel(
     }
   }
 
+  // Centralized page-state check — catches "Unable to Load Content", auth
+  // redirects, generic Meta error pages, etc. Throws PageUnavailableError or
+  // RateLimitError so caller can fast-skip without waiting 60s for elements
+  // that will never appear.
+  await assertPageHealthy(page, `openAnalyticsPanel ${product.id}/${panel} ${range.startDate}..${range.endDate}`);
+
   // Scroll-survey on first arrival so lazy-loaded sections render before
   // the panel-scraper goes hunting for download buttons.
   await humanScrollSurvey(page, `${product.id}/${panel} initial`);
@@ -348,6 +355,9 @@ export async function setAnalyticsDateRange(
     logger.warn(`[analytics] networkidle did not fire after date apply ${startDate}..${endDate}: ${err instanceof Error ? err.message : err}`);
   });
   assertNotCoolingDown();
+  // Re-check page state after the date change — Meta sometimes flips into a
+  // "no data for this range" overlay only after the new date applies.
+  await assertPageHealthy(page, `setAnalyticsDateRange ${startDate}..${endDate}`);
   // No fixed input-gap here: graphql + networkidle are non-input ops, and
   // humanScrollSurvey below provides natural spacing before the next click.
 

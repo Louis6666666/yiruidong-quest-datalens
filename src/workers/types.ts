@@ -57,6 +57,27 @@ export interface PanelScraper {
 }
 
 /**
+ * Per-panel summary status for full-backfill escalation logic.
+ *   completed              — every unit in this panel succeeded
+ *   partial                — some succeeded, some failed
+ *   skipped_after_failures — escalation kicked in (N consecutive unit fails);
+ *                            remaining units in this panel were not attempted
+ *   skipped_all_failed     — every unit failed (no useful data persisted)
+ */
+export type PanelStatus = 'completed' | 'partial' | 'skipped_after_failures' | 'skipped_all_failed';
+
+/**
+ * One recorded failure point, for visibility + future debugging.
+ */
+export interface FailurePoint {
+  panel: PanelName;
+  attribution?: string;
+  date?: string;        // snapshot_date / endDate of the failed unit
+  reason: string;       // short tag: 'page_unavailable' | 'rate_limited' | 'persist_refused' | 'exception' | 'escalation_skip'
+  detail?: string;      // short error message
+}
+
+/**
  * Full scraping run result for one product.
  */
 export interface ProductScrapeResult {
@@ -66,4 +87,8 @@ export interface ProductScrapeResult {
   panels: PanelScrapeResult[];
   totalDuration_ms: number;
   error?: string;
+  /** Per-panel summary (full-backfill path populates; legacy paths may omit). */
+  panelStatus?: Record<string, PanelStatus>;
+  /** Detailed failure list — same data the operator would want to see in the progress file. */
+  failurePoints?: FailurePoint[];
 }

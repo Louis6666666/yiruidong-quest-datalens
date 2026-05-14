@@ -28,6 +28,7 @@ import { persistPanelData } from './persister';
 import { isPanelAllowed } from './productPanelMatrix';
 import { assertNotCoolingDown, assertNotInProtectedRecovery, humanPause, setCooldown } from '@scraper/pacing';
 import { RateLimitError } from '@scraper/rateLimit';
+import { PageUnavailableError } from '@scraper/pageState';
 import { pauseOnErrorIfEnabled } from '@scraper/debugPause';
 import { updateProgress, recordSuccess, recordError, resetProgress } from './backfillProgress';
 import type { PanelScrapeResult, ProductScrapeResult } from './types';
@@ -203,7 +204,16 @@ export const ScrapingWorker = {
 
     // Step 4: Run scrapers per product inside an isolated context that is
     // guaranteed to be closed even if a scraper throws (e.g. RateLimitError).
-    const scrapers = getAllScrapers().filter(s => targetPanels.includes(s.name));
+    // Panel order: overview (most stable, foundational) → engagement (usually
+    // present) → revenue → funnel (fragile: attribution × surface) → addon
+    // (most likely to be empty for products without IAP). Put fragile panels
+    // last so their failures don't block earlier panels from completing.
+    const PANEL_PRIORITY: Record<string, number> = {
+      overview: 0, engagement: 1, revenue: 2, funnel: 3, addon_content: 4,
+    };
+    const scrapers = getAllScrapers()
+      .filter(s => targetPanels.includes(s.name))
+      .sort((a, b) => (PANEL_PRIORITY[a.name] ?? 99) - (PANEL_PRIORITY[b.name] ?? 99));
 
     return withScrapeSession(cookies as any, async (context) => {
       const page = await context.newPage();
@@ -418,6 +428,16 @@ export const ScrapingWorker = {
       }
     }
     const panelResults: PanelScrapeResult[] = [];
+    const failurePoints: import('./types').FailurePoint[] = [];
+    const panelStatus: Record<string, import('./types').PanelStatus> = {};
+    /**
+     * Escalation threshold: this many consecutive unit failures within a
+     * single (panel, attribution) → skip remaining units in that attribution.
+     * If all attributions of a panel reach this state → skip whole panel.
+     * Empirically: 3 catches "product has no data here" patterns quickly
+     * while still allowing recovery from a single transient flake.
+     */
+    const MAX_CONSEC_FAIL_PER_ATTRIB = 3;
 
     // Auth re-validation: a long product batch (5 panels × 6 weeks ≈ 30 scrape
     // units) can outlast cookie freshness. The Hermes path enters via
@@ -462,6 +482,26 @@ export const ScrapingWorker = {
         }
       }
 
+      // Per-panel escalation state. Reset for each new panel — escalation
+      // skipping is bounded to one panel.
+      const consecFailByAttrib = new Map<string, number>();
+      const skippedAttribs = new Set<string>();
+      let panelSkipped = false;
+      let panelSuccessCount = 0;
+      let panelFailCount = 0;
+
+      // Bracket-then-Probe state (2026-05-14). Before the main sweep, probe
+      // each attribution's NEWEST unit to detect a "live tail". If the newest
+      // is alive, a 3-consec-fail mid-sweep is treated as a dead-middle gap
+      // rather than a dead panel — we suppress escalate-skip and keep sweeping
+      // so a later live island (e.g., HNF overview 2026-04-27 onward) isn't
+      // missed. If the newest is dead, the original escalate-skip behavior
+      // stays (e.g., HN paid engagement 2025-02-16 onward is correctly skipped).
+      const PROBE_BUDGET_PER_PANEL = 8;
+      let probeBudget = PROBE_BUDGET_PER_PANEL;
+      const scrapedIdx = new Set<number>();
+      const liveAtNewestByAttrib = new Map<string, boolean>();
+
       // Build per-panel scrape unit list.
       // Non-funnel: one unit per date range.
       // Funnel:     attribution-outer × date-inner. Switching funnel
@@ -500,36 +540,45 @@ export const ScrapingWorker = {
         return out;
       };
       const units: ScrapeUnit[] = buildUnits();
+      // All distinct attribution keys in this panel (for non-funnel this is
+      // just ['_']). Used to know when ALL attributions have been skipped →
+      // panel-level skip.
+      const allAttribKeys = new Set(units.map(u => u.funnelAttribution ?? '_'));
 
-      for (let unitIdx = 0; unitIdx < units.length; unitIdx += 1) {
+      // ── scrapeUnitNow: extracted scrape-one-unit logic ────────────────
+      // Returns true on success (including resume cache hits), false on
+      // graceful fail. Throws RateLimitError to let the caller halt the panel
+      // and engage cooldown. Updates panelResults / failurePoints / success+
+      // fail counters / recordSuccess|Error. Marks scrapedIdx so the same
+      // unit is not redone by the main sweep after a pre-sweep probe.
+      // Does NOT touch consecFailByAttrib or escalation state — that's the
+      // caller's responsibility (different per source).
+      const scrapeUnitNow = async (unitIdx: number, source: 'sweep' | 'probe'): Promise<boolean> => {
+        scrapedIdx.add(unitIdx);
         const unit = units[unitIdx];
         const { dateRange, periodDays: expectedPeriodDays, funnelAttribution } = unit;
         const unitLabel = funnelAttribution
           ? `${dateRange.startDate}..${dateRange.endDate} (${funnelAttribution})`
           : `${dateRange.startDate}..${dateRange.endDate}`;
+        const sourceTag = source === 'probe' ? ' [probe]' : '';
 
         updateProgress({
           week: { startDate: dateRange.startDate, endDate: dateRange.endDate },
           week_progress: `${unitIdx + 1}/${units.length}`,
         });
 
-        // Resume: skip panel-weeks already in the DB so a tick that crashed
-        // mid-batch doesn't redo work. snapshot_date is the Sunday end date
-        // (or month-end for monthly). For funnel we resume per attribution
-        // — a week that has only event-surface gets re-scraped for the
-        // missing last-touch on the next pass.
-        const resumeAttributions = funnelAttribution ? [funnelAttribution] : undefined;
-        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate, expectedPeriodDays, resumeAttributions)) {
-          logger.info(`[${productId}] Skipping ${scraper.name} ${unitLabel} — already persisted (resume)`);
-          panelResults.push({
-            panel: scraper.name,
-            success: true,
-            duration_ms: 0,
-          });
-          continue;
+        // Resume: skip if already in DB. Counts as success since the data
+        // is present (which is what live-frontier probe is verifying).
+        const resumeAttribs = funnelAttribution ? [funnelAttribution] : undefined;
+        if (!options.forceRecollect && panelHasData(scraper.name, productId, dateRange.endDate, expectedPeriodDays, resumeAttribs)) {
+          logger.info(`[${productId}] Skipping ${scraper.name} ${unitLabel}${sourceTag} — already persisted (resume)`);
+          panelResults.push({ panel: scraper.name, success: true, duration_ms: 0 });
+          panelSuccessCount += 1;
+          return true;
         }
 
-        if (Date.now() - lastAuthCheckAt >= AUTH_REVALIDATE_INTERVAL_MS) {
+        // Auth re-validation gate (sweep only — probes are 1 shot, no need)
+        if (source === 'sweep' && Date.now() - lastAuthCheckAt >= AUTH_REVALIDATE_INTERVAL_MS) {
           lastAuthCheckAt = Date.now();
           const session = AuthSessionModel.getLatest();
           const expired = session?.expires_at
@@ -540,38 +589,29 @@ export const ScrapingWorker = {
               ? `auth re-validation: session expires_at=${session?.expires_at} has passed`
               : `auth re-validation: session not logged_in (db row missing or logged_in=${session?.logged_in})`;
             logger.error(`[${productId}] ${authFailureMsg} — halting product batch`);
-            panelResults.push({
-              panel: scraper.name,
-              success: false,
-              error: authFailureMsg,
-              duration_ms: 0,
-            });
-            break;
+            panelResults.push({ panel: scraper.name, success: false, error: authFailureMsg, duration_ms: 0 });
+            throw new Error(authFailureMsg);
           }
           logger.info(`[${productId}] Auth re-validated mid-run via DB cache (loggedIn=true, expires_at=${session.expires_at ?? 'n/a'})`);
         }
 
-        if (unitIdx > 0) {
+        // Cooldown + humanPause (skip for very first unit of the panel run)
+        if (scrapedIdx.size > 1) {
           try {
             assertNotCoolingDown();
           } catch (err) {
             logger.warn(`[${productId}] Cooldown engaged before unit switch; halting ${scraper.name}`);
-            panelResults.push({
-              panel: scraper.name,
-              success: false,
-              error: err instanceof Error ? err.message : String(err),
-              duration_ms: 0,
-            });
-            break;
+            panelResults.push({ panel: scraper.name, success: false, error: err instanceof Error ? err.message : String(err), duration_ms: 0 });
+            throw err;
           }
           if (!options.skipInterTaskHumanPause) {
-            await humanPause('week', `${productId} → ${scraper.name} → ${unitLabel}`);
+            await humanPause('week', `${productId} → ${scraper.name} → ${unitLabel}${sourceTag}`);
           }
         }
 
         const unitStart = Date.now();
         try {
-          logger.info(`[${productId}] Scraping panel/week: ${scraper.name} ${unitLabel}`);
+          logger.info(`[${productId}] Scraping panel/week: ${scraper.name} ${unitLabel}${sourceTag}`);
           const scrapeOptions: { dateRange: ProductDateRange; funnelAttribution?: FunnelAttribution } = { dateRange };
           if (funnelAttribution) scrapeOptions.funnelAttribution = funnelAttribution;
           const result = await scraper.scrape(page, product, scrapeOptions);
@@ -585,40 +625,159 @@ export const ScrapingWorker = {
             }
           }
           const unitDuration = Date.now() - unitStart;
-          logger.info(`[${productId}] Completed panel/week: ${scraper.name} ${unitLabel} in ${unitDuration}ms (success=${result.success})`);
+          logger.info(`[${productId}] Completed panel/week: ${scraper.name} ${unitLabel}${sourceTag} in ${unitDuration}ms (success=${result.success})`);
           panelResults.push(result);
 
           if (result.success) {
             recordSuccess(scraper.name, dateRange.endDate);
+            panelSuccessCount += 1;
+            return true;
           }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.error(`[${productId}] Panel ${scraper.name} failed for ${unitLabel}`, { msg });
-          await pauseOnErrorIfEnabled({
-            reason: 'panel/week scrape failed (monthly path)',
-            productId,
-            productName: product.name,
+          failurePoints.push({
             panel: scraper.name,
             attribution: funnelAttribution,
-            startDate: dateRange.startDate,
-            endDate: dateRange.endDate,
-            periodDays: expectedPeriodDays,
-            errorMessage: msg,
-            pageUrl: page.url(),
+            date: dateRange.endDate,
+            reason: 'persist_refused',
+            detail: result.error?.slice(0, 200),
           });
-          panelResults.push({
-            panel: scraper.name,
-            success: false,
-            error: msg,
-            duration_ms: Date.now() - unitStart,
-          });
+          panelFailCount += 1;
+          return false;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isPageUnavail = err instanceof PageUnavailableError;
+          if (isPageUnavail) {
+            logger.warn(`[${productId}] Panel ${scraper.name} fast-failed for ${unitLabel}${sourceTag}: ${msg}`);
+          } else {
+            logger.error(`[${productId}] Panel ${scraper.name} failed for ${unitLabel}${sourceTag}`, { msg });
+            if (source === 'sweep') {
+              await pauseOnErrorIfEnabled({
+                reason: 'panel/week scrape failed',
+                productId,
+                productName: product.name,
+                panel: scraper.name,
+                attribution: funnelAttribution,
+                startDate: dateRange.startDate,
+                endDate: dateRange.endDate,
+                periodDays: expectedPeriodDays,
+                errorMessage: msg,
+                pageUrl: page.url(),
+              });
+            }
+          }
+          panelResults.push({ panel: scraper.name, success: false, error: msg, duration_ms: Date.now() - unitStart });
           recordError(scraper.name, dateRange.endDate, msg);
-
+          failurePoints.push({
+            panel: scraper.name,
+            attribution: funnelAttribution,
+            date: dateRange.endDate,
+            reason: isPageUnavail ? 'page_unavailable' : (err instanceof RateLimitError ? 'rate_limited' : 'exception'),
+            detail: msg.slice(0, 200),
+          });
+          panelFailCount += 1;
           if (err instanceof RateLimitError) {
             setCooldown(undefined, `panel ${scraper.name} for ${productId}`);
+            throw err;
+          }
+          return false;
+        }
+      };
+
+      // ── Pre-sweep: probe newest unit per attribution ──────────────────
+      // 1 probe per attribKey. Records liveAtNewestByAttrib[key] = true|false.
+      // The main sweep below uses this to decide whether to escalate on
+      // 3-consec-fail or keep sweeping through a dead mid-segment.
+      let preSweepHalted = false;
+      for (const attribKey of allAttribKeys) {
+        if (probeBudget <= 0) break;
+        let newestIdx = -1;
+        for (let i = units.length - 1; i >= 0; i -= 1) {
+          if ((units[i].funnelAttribution ?? '_') === attribKey) { newestIdx = i; break; }
+        }
+        if (newestIdx < 0) continue;
+        try {
+          const ok = await scrapeUnitNow(newestIdx, 'probe');
+          probeBudget -= 1;
+          liveAtNewestByAttrib.set(attribKey, ok);
+          logger.info(`[${productId}] [bracket-probe] ${scraper.name}${attribKey === '_' ? '' : ` (${attribKey})`} newest=${ok ? 'ALIVE' : 'dead'} — ${ok ? 'will SUPPRESS escalate on mid-sweep dead clusters' : 'keep default escalate-skip behavior'}`);
+        } catch (err) {
+          if (err instanceof RateLimitError) {
+            preSweepHalted = true;
             break;
           }
+          // Auth or other fatal — bubble up to break panel loop.
+          throw err;
         }
+      }
+      if (preSweepHalted) break;
+
+      // ── Main sweep ────────────────────────────────────────────────────
+      for (let unitIdx = 0; unitIdx < units.length; unitIdx += 1) {
+        if (scrapedIdx.has(unitIdx)) continue; // pre-sweep handled this one
+
+        const unit = units[unitIdx];
+        const { dateRange, funnelAttribution } = unit;
+        const attribKey = funnelAttribution ?? '_';
+
+        // Escalation short-circuit
+        if (panelSkipped) {
+          panelResults.push({ panel: scraper.name, success: false, error: 'skipped: panel escalation', duration_ms: 0 });
+          failurePoints.push({ panel: scraper.name, attribution: funnelAttribution, date: dateRange.endDate, reason: 'escalation_skip', detail: 'panel marked skipped after consecutive failures' });
+          panelFailCount += 1;
+          continue;
+        }
+        if (skippedAttribs.has(attribKey)) {
+          panelResults.push({ panel: scraper.name, success: false, error: 'skipped: attribution escalation', duration_ms: 0 });
+          failurePoints.push({ panel: scraper.name, attribution: funnelAttribution, date: dateRange.endDate, reason: 'escalation_skip', detail: 'attribution marked skipped after consecutive failures' });
+          panelFailCount += 1;
+          continue;
+        }
+
+        let success: boolean;
+        try {
+          success = await scrapeUnitNow(unitIdx, 'sweep');
+        } catch (err) {
+          if (err instanceof RateLimitError) break;
+          // auth / other fatal — bubble up to break the panel loop
+          throw err;
+        }
+
+        // Consec-fail accounting + escalation decision (with bracket-probe override)
+        if (success) {
+          consecFailByAttrib.set(attribKey, 0);
+        } else {
+          const consec = (consecFailByAttrib.get(attribKey) ?? 0) + 1;
+          consecFailByAttrib.set(attribKey, consec);
+          if (consec >= MAX_CONSEC_FAIL_PER_ATTRIB) {
+            if (liveAtNewestByAttrib.get(attribKey) === true) {
+              // Newest is alive → this is a dead MID-segment, not a dead panel.
+              // Reset counter and continue linear sweep until we hit live data
+              // again. (Future: replace with bisection to avoid sweeping the
+              // dead segment one-by-one.)
+              consecFailByAttrib.set(attribKey, 0);
+              logger.warn(`[${productId}] [bracket-probe] ${scraper.name}${attribKey === '_' ? '' : ` (${attribKey})`} hit ${consec} consec fails — SUPPRESSING escalate (newest is alive, continuing sweep through dead segment)`);
+            } else {
+              skippedAttribs.add(attribKey);
+              logger.warn(`[${productId}] Escalation: ${scraper.name}${funnelAttribution ? ` (${funnelAttribution})` : ''} hit ${consec} consec fails — skipping remaining dates in this attribution`);
+              if (skippedAttribs.size >= allAttribKeys.size) {
+                panelSkipped = true;
+                logger.warn(`[${productId}] Escalation: ${scraper.name} all attributions skipped — skipping remaining units of this panel`);
+              }
+            }
+          }
+        }
+      }
+
+      // Tally per-panel status. 'completed' = all units OK; 'partial' = mix;
+      // 'skipped_after_failures' = escalation kicked in; 'skipped_all_failed'
+      // = no unit succeeded (e.g. product has no data for this panel).
+      if (panelSuccessCount > 0 && panelFailCount === 0) {
+        panelStatus[scraper.name] = 'completed';
+      } else if (panelSuccessCount > 0 && panelFailCount > 0) {
+        panelStatus[scraper.name] = panelSkipped ? 'skipped_after_failures' : 'partial';
+      } else if (panelSkipped) {
+        panelStatus[scraper.name] = 'skipped_after_failures';
+      } else {
+        panelStatus[scraper.name] = 'skipped_all_failed';
       }
     }
 
@@ -642,6 +801,8 @@ export const ScrapingWorker = {
       status,
       panels: panelResults,
       totalDuration_ms: totalDuration,
+      panelStatus,
+      failurePoints,
     };
   },
 

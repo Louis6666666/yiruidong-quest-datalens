@@ -428,6 +428,7 @@ export const OverviewScraper: PanelScraper = {
       };
     } catch (err) {
       if (err instanceof RateLimitError) throw err;
+      if (err instanceof Error && err.name === 'PageUnavailableError') throw err;
       return {
         panel: 'overview',
         success: false,

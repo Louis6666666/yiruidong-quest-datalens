@@ -22,10 +22,11 @@ const RATE_LIMIT_PATTERNS: RegExp[] = [
   /too many requests/i,
   /try again (?:in a moment|later)/i,
   /you('?| ha)ve been temporarily/i,
-  // HTTP 429 sometimes surfaces in a Meta error page or inline error block.
-  // Match the bare number with a word boundary so we don't false-trigger on
-  // arbitrary 429-containing strings (e.g., timestamps).
-  /\b429\b/,
+  // HTTP 429 only when paired with status-line context. Bare `\b429\b` was
+  // false-positiving on funnel pages where "429" legitimately appeared as a
+  // metric value (event count, install count, etc) — 2026-05-15 incident.
+  // Real HTTP 429s still come through installHttpRateLimitListener below.
+  /\b429\s+(?:too\s+many|rate[\s-]?limit|response|status|error)/i,
   // Meta's gateway shows "An error occurred" with no further detail when
   // throttled — use as a weak signal in combination with empty page.
 ];

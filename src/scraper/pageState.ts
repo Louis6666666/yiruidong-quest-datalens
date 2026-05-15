@@ -44,11 +44,17 @@ export interface PageState {
  */
 const PATTERNS: Array<{ kind: PageStateKind; pattern: RegExp; note?: string }> = [
   // ── Rate limiting (most specific signals first) ──
+  // Bare `\b429\b` was originally here as a catch-all but it false-positived
+  // on monthly funnel pages where 429 legitimately appeared as a metric value
+  // (e.g. an event count). 2026-05-15: removed. Real Meta rate-limit text
+  // (1675004 GraphQL code, "temporarily blocked", "too many requests",
+  // "try again later", "rate limit") is matched by the rules below; HTTP-level
+  // 429s still come through the network listener path in detectRateLimit.
   { kind: 'rate_limited', pattern: /1675004/, note: 'Meta GraphQL rate-limit error code' },
   { kind: 'rate_limited', pattern: /you('?| ha)ve been temporarily/i, note: 'temporarily blocked splash' },
   { kind: 'rate_limited', pattern: /too many requests/i },
   { kind: 'rate_limited', pattern: /try again (?:in a moment|later)/i },
-  { kind: 'rate_limited', pattern: /\b429\b/, note: '429 in body text' },
+  { kind: 'rate_limited', pattern: /\b429\s+(?:too\s+many|rate[\s-]?limit|response|status|error)/i, note: '429 with HTTP-status context' },
   { kind: 'rate_limited', pattern: /rate[\s-]?limit/i },
 
   // ── Auth expiry / forced re-login ──
@@ -67,8 +73,11 @@ const PATTERNS: Array<{ kind: PageStateKind; pattern: RegExp; note?: string }> =
 
   // Generic page errors. We treat these the same as no_data — the elements
   // we'd click won't be there either way, so fast-skip rather than wait.
-  { kind: 'page_error', pattern: /page not found/i, note: '404' },
-  { kind: 'page_error', pattern: /\b404\b/, note: '404 status' },
+  // Bare `\b404\b` was removed for the same false-positive reason as 429:
+  // funnel pages can legitimately show "404" as a metric value. Real 404
+  // status surfaces via "page not found" text or HTTP status code.
+  { kind: 'page_error', pattern: /page not found/i, note: '404 page' },
+  { kind: 'page_error', pattern: /\b404\s+(?:not\s+found|error|status|response)/i, note: '404 with status context' },
   { kind: 'page_error', pattern: /you don'?t have permission/i, note: 'permission denied' },
   { kind: 'page_error', pattern: /access denied/i },
   { kind: 'page_error', pattern: /forbidden/i },

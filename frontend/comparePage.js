@@ -38,6 +38,12 @@
       paidId: '6743334779111805', freeId: '7766928490091147' },
     { id: 'hs-hf', label: 'Horror Simulator ⇄ Horror Free',
       paidId: '6847023095354894', freeId: '7804019456313851' },
+    { id: 'bf-ff', label: 'BOXING FITNESS ⇄ Fitness Free',
+      paidId: '5570284493072465', freeId: '6726707740760941' },
+    { id: 'hn-sf', label: 'Horror Nights ⇄ Scary Free',
+      paidId: '8921525787889402', freeId: '6904307006303740' },
+    { id: 're-ef', label: 'Room Escape ⇄ Escape Free',
+      paidId: '8790343097672718', freeId: '24467240542922395' },
   ];
 
   /** Stable per-product color so a product looks the same on every chart. */
@@ -48,49 +54,64 @@
     '9937659779651191': '#fb923c',  // Animal Battlegrounds — orange
     '7804019456313851': '#a855f7',  // Horror Free — purple
     '6847023095354894': '#ec4899',  // Horror Simulator — pink
+    '8790343097672718': '#14b8a6',  // Room Escape — teal
+    '8921525787889402': '#f59e0b',  // Horror Nights — amber
+    '5570284493072465': '#22c55e',  // BOXING FITNESS — green
+    '24467240542922395': '#84cc16', // Escape Free — lime
+    '6726707740760941': '#6366f1',  // Fitness Free — indigo
+    '6904307006303740': '#e11d48',  // Scary Free — rose
   };
 
   const API = '/api';
 
   /**
-   * Metric registry. Each metric describes WHERE to read its value from a snapshot
-   * at a given granularity, and which product types it's applicable to.
+   * Metric registry.
    *
-   * day(snapshot)   → returns Array<{date, value}> for that week's daily series
-   * week(snapshot)  → returns single number (the weekly KPI for that snapshot's week)
-   * month / year    → not implemented in v1 (need backend month-level KPI scrape)
+   * `shadow` describes how to read from the shadow_timeseries layer:
+   *   panel  — which shadow panel to query
+   *   key    — which metrics JSON key to extract
+   *   attr   — funnel attribution (default: 'event surface')
+   *
+   * The legacy `day/week/month` extractor functions are kept for Section B
+   * (pair-coupling charts) which still reads from panel_* history.
    */
   const METRICS = [
     // ── 第一条线：曝光 → 转化漏斗 ──
     { key: 'reach', label: '曝光 (reach)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'funnel',
+      shadow: { panel: 'funnel', key: 'reach', attr: 'event surface' },
       day:   s => mapDaily(s.ts_funnel, 'reach'),
-      week:  s => s.reach,  // surface_totals "All" — already deduped on backend
+      week:  s => s.reach,
     },
     { key: 'clicks', label: '点击 (clicks)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'funnel',
+      shadow: { panel: 'funnel', key: 'clicks', attr: 'event surface' },
       day:   s => mapDaily(s.ts_funnel, 'clicks'),
       week:  s => s.clicks,
     },
     { key: 'conversions', label: '转化 (conversions)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'funnel',
+      shadow: { panel: 'funnel', key: 'conversions', attr: 'event surface' },
       day:   s => mapDaily(s.ts_funnel, 'conversions'),
       week:  s => s.conversions,
     },
     { key: 'new_users', label: '新增用户 (new_users)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
+      shadow: { panel: 'engagement', key: 'new_users' },
       day:   s => mapDaily(s.ts_growth, 'new_users'),
       week:  s => kpiNumeric(s.kpis, 'engagement_kpi_growth_new_users'),
     },
     { key: 'paying_users_iap', label: '付费用户数 · 内购 (IAP 推算)', group: 'funnel',
       applies: ['paid', 'free_iap'],
-      panel: 'revenue+addon',  // composite: needs both panels
+      panel: 'revenue+addon',
+      shadow: { panel: 'revenue+addon', revenueKey: 'addon_revenue', addonKey: 'arppu' },
       day:   s => computePayingUsersDaily(s),
       week:  s => computePayingUsersWeek(s),
     },
     { key: 'paying_users_copies', label: '付费用户数 · 本体购买 (copies)', group: 'funnel',
       applies: ['paid'],
       panel: 'revenue',
+      shadow: { panel: 'revenue', key: 'copies_sold' },
       day:   s => mapCopiesSold(s),
       week:  s => kpiNumeric(s.kpis, 'revenue_copies_sold'),
     },
@@ -98,38 +119,57 @@
     // ── 第二条线：活跃 → 留存 → 变现 ──
     { key: 'active_users', label: '活跃用户 (DAU/WAU)', group: 'lifecycle', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
+      shadow: { panel: 'engagement', key: 'active_users' },
       day:   s => mapDaily(s.ts_active_users, 'value'),
       week:  s => kpiNumeric(s.kpis, 'engagement_kpi_active_users'),
       labelByGranularity: g => g === 'day' ? '日活 DAU' : g === 'week' ? '周活 WAU' : '月活 MAU',
     },
     { key: 'retained_7d', label: '7 日留存', group: 'lifecycle', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
+      shadow: { panel: 'engagement', key: 'retained_7d' },
       day:   s => mapDaily(s.ts_growth, 'retained_7d'),
       week:  s => kpiNumeric(s.kpis, 'engagement_kpi_growth_retained_previous_7_days'),
     },
     { key: 'retained_30d', label: '30 日留存', group: 'lifecycle', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
+      shadow: { panel: 'engagement', key: 'retained_30d' },
       day:   s => mapDaily(s.ts_growth, 'retained_30d'),
       week:  s => kpiNumeric(s.kpis, 'engagement_kpi_growth_retained_previous_30_days'),
     },
     { key: 'resurrected_7d', label: '7 日回流', group: 'lifecycle', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
+      shadow: { panel: 'engagement', key: 'resurrected_7d' },
       day:   s => mapDaily(s.ts_growth, 'resurrected_7d'),
       week:  s => kpiNumeric(s.kpis, 'engagement_kpi_growth_resurrected_previous_7_days'),
     },
     { key: 'resurrected_30d', label: '30 日回流', group: 'lifecycle', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
+      shadow: { panel: 'engagement', key: 'resurrected_30d' },
       day:   s => mapDaily(s.ts_growth, 'resurrected_30d'),
       week:  s => kpiNumeric(s.kpis, 'engagement_kpi_growth_resurrected_previous_30_days'),
     },
-    { key: 'total_revenue', label: '总收入 (USD)', group: 'lifecycle', applies: ['paid', 'free_iap'],
+    { key: 'total_revenue', label: '总收入 (USD, 净)', group: 'lifecycle', applies: ['paid', 'free_iap'],
       panel: 'revenue',
-      day:   s => mapDaily(s.ts_total_revenue, 'value'),
-      week:  s => s.total_revenue,
+      // NET via derive: subtracts refunds from gross. Both fields are fully
+      // populated across all products in shadow; the net_revenue scalar is
+      // not (added 2026-05-25, no backfill yet). Reverting to derive is the
+      // unified way to give NET semantics without depending on field coverage.
+      shadow: { panel: 'revenue',
+        derive: m => (m.total_revenue == null) ? null : Number(m.total_revenue) - Number(m.total_refunds || 0) },
+      // NET revenue convention (operator 2026-05-25): daily and weekly values
+      // both subtract refunds from gross. Day uses the 4-row/day aggregator;
+      // week derives from scalar columns to avoid recomputing from ts.
+      // Definition: NET = app_sales + addon_purchases - app_refunds - addon_refunds.
+      day:   s => mapDailyTotalRevenueNet(s.ts_total_revenue),
+      week:  s => {
+        if (s.total_revenue == null) return null;
+        return Number(s.total_revenue) - Number(s.total_refunds || 0);
+      },
       isMoney: true,
     },
     { key: 'arppu', label: 'ARPPU', group: 'lifecycle', applies: ['paid', 'free_iap'],
       panel: 'addon_content',
+      shadow: { panel: 'addon_content', key: 'arppu' },
       day:   s => mapDaily(s.ts_arppu, 'value'),
       week:  s => kpiNumeric(s.kpis, 'addon_kpi_arppu'),
       isMoney: true,
@@ -253,6 +293,30 @@
       .map(r => ({ date: String(r.date).slice(0, 10), value: Number(r.value) }));
   }
 
+  /**
+   * Daily NET total revenue from ts_total_revenue's long-format rows.
+   * Source rows: [{date, type, component, revenue}, ...] (4 rows/day:
+   * purchases-app, purchases-addon, refunds-app, refunds-addon).
+   * Net = app_sales + addon - app_refunds - addon_refunds.
+   * Mirrors the single-product page's net-revenue semantics (index.html:2114).
+   */
+  function mapDailyTotalRevenueNet(field) {
+    const arr = safeJsonField(field);
+    if (!Array.isArray(arr)) return [];
+    const byDate = new Map();
+    for (const row of arr) {
+      if (!row || !row.date) continue;
+      const date = String(row.date).slice(0, 10);
+      if (!byDate.has(date)) byDate.set(date, 0);
+      const v = Math.abs(Number(row.revenue) || 0);
+      const isRefund = row.type === 'refunds';
+      byDate.set(date, byDate.get(date) + (isRefund ? -v : v));
+    }
+    return [...byDate.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, value]) => ({ date, value }));
+  }
+
   /** Extract a numeric KPI value from the kpis JSON array by label. */
   function kpiNumeric(kpis, label) {
     const arr = safeJsonField(kpis);
@@ -264,7 +328,8 @@
 
   /** Daily IAP paying-user estimate per day = addon_revenue[d] / arppu[d]. */
   function computePayingUsersDaily(joinedSnapshot) {
-    const rev = mapDaily(joinedSnapshot.ts_addon_revenue, 'value');
+    // ts_addon_revenue rows: {date, revenue, entitlements} — value key is 'revenue', not 'value'.
+    const rev = mapDaily(joinedSnapshot.ts_addon_revenue, 'revenue');
     const arppu = mapDaily(joinedSnapshot.ts_arppu, 'value');
     const arppuByDate = new Map(arppu.map(r => [r.date, r.value]));
     return rev.map(r => {
@@ -351,9 +416,19 @@
   const state = {
     products: [],
     initialized: false,
+    /** Active compare tab: 'single' | 'multi' | 'pair'. Default = single. */
+    activeTab: 'single',
     /** Union of all available snapshot Sundays across selected products (Section A). */
     availableWeeksA: [],
     availableWeeksB: [],
+    availableWeeks0: [],
+    section0: {
+      productId: null,                              // single product
+      selectedMetricKeys: ['reach', 'conversions', 'active_users', 'total_revenue'],  // default set
+      granularity: 'week',
+      rangeStart: null,
+      rangeEnd: null,
+    },
     sectionA: {
       selectedProductIds: new Set(),
       metricKey: 'conversions',
@@ -393,7 +468,104 @@
     return { start, end };
   }
 
-  // Cached fetched data: Map<"productId|panel", snapshots[]>
+  // ── Shadow layer helpers ──────────────────────────────────────────────────
+  // shadowCache: "productId|panel|period|attr" → ShadowRow[]
+  // Fetches the full available history once and caches; date filtering is done
+  // in-memory so switching the time range never triggers a new request.
+  const shadowCache = new Map();
+  const SHADOW_WIDE_START = '2020-01-01';
+  const SHADOW_WIDE_END   = '2035-12-31';
+
+  async function fetchShadowAll(productId, panel, period, attr) {
+    const key = `${productId}|${panel}|${period}|${attr ?? ''}`;
+    if (shadowCache.has(key)) return shadowCache.get(key);
+    const params = new URLSearchParams({ panel, period, startDate: SHADOW_WIDE_START, endDate: SHADOW_WIDE_END });
+    if (attr) params.set('attribution', attr);
+    const url = `${API}/shadow/${encodeURIComponent(productId)}/timeseries?${params}`;
+    const res = await fetch(url).then(r => r.json());
+    const data = (res.ok && Array.isArray(res.data)) ? res.data : [];
+    shadowCache.set(key, data);
+    return data;
+  }
+
+  /** Build a {x, y, date} series from shadow rows, filtered to [startDate, endDate]. */
+  function buildSeriesFromShadow(rows, metricKey, startDate, endDate) {
+    return rows
+      .filter(r => {
+        if (startDate && r.date < startDate) return false;
+        if (endDate   && r.date > endDate)   return false;
+        const v = r.metrics[metricKey];
+        return v != null && !Number.isNaN(Number(v));
+      })
+      .map(r => ({ x: r.date, y: Number(r.metrics[metricKey]), date: r.date }));
+  }
+
+  /**
+   * Fetch and build series for one product+metric+period combination using shadow layer.
+   * Returns [{x, y, date}] sorted ascending by date.
+   * startDate/endDate are ISO strings; pass SHADOW_WIDE_* for launch-align mode.
+   */
+  async function fetchShadowSeries(productId, metric, period, startDate, endDate) {
+    if (!metric.shadow) return [];
+    const sh = metric.shadow;
+
+    if (sh.panel === 'revenue+addon') {
+      // paying_users_iap: addon_revenue / arppu per date
+      const [revRows, addonRows] = await Promise.all([
+        fetchShadowAll(productId, 'revenue',       period, ''),
+        fetchShadowAll(productId, 'addon_content', period, ''),
+      ]);
+      const addonByDate = new Map(addonRows.map(r => [r.date, r.metrics[sh.addonKey]]));
+      return revRows
+        .filter(r => {
+          if (startDate && r.date < startDate) return false;
+          if (endDate   && r.date > endDate)   return false;
+          const rev  = r.metrics[sh.revenueKey];
+          const arpu = addonByDate.get(r.date);
+          return rev != null && arpu && arpu > 0;
+        })
+        .map(r => {
+          const y = r.metrics[sh.revenueKey] / addonByDate.get(r.date);
+          return { x: r.date, y, date: r.date };
+        });
+    }
+
+    const rows = await fetchShadowAll(productId, sh.panel, period, sh.attr ?? '');
+    // `derive` takes the per-row metrics object and returns a numeric value
+    // (or null). Used when a metric is computed from several shadow fields
+    // (e.g. NET revenue = gross - refunds, since the net_revenue field was
+    // added recently and isn't backfilled across historical rows).
+    if (typeof sh.derive === 'function') {
+      return rows
+        .filter(r => {
+          if (startDate && r.date < startDate) return false;
+          if (endDate   && r.date > endDate)   return false;
+          const v = sh.derive(r.metrics);
+          return v != null && !Number.isNaN(Number(v));
+        })
+        .map(r => ({ x: r.date, y: Number(sh.derive(r.metrics)), date: r.date }));
+    }
+    return buildSeriesFromShadow(rows, sh.key, startDate, endDate);
+  }
+
+  /**
+   * Derive available week dates (period='week') for a metric across a set of products.
+   * Used to populate the From/To range dropdowns — decoupled from the old snapshot model.
+   */
+  async function shadowAvailableWeeks(productIds, metric) {
+    const sh = metric.shadow;
+    if (!sh) return [];
+    const panel = sh.panel === 'revenue+addon' ? 'revenue' : sh.panel;
+    const attr  = sh.attr ?? '';
+    const sets = await Promise.all(
+      productIds.map(pid => fetchShadowAll(pid, panel, 'week', attr))
+    );
+    const dates = new Set();
+    for (const rows of sets) for (const r of rows) dates.add(r.date);
+    return [...dates].sort();
+  }
+
+  // Cached fetched data: Map<"productId|panel", snapshots[]>  (Section B still uses panel history)
   const dataCache = new Map();
 
   async function fetchPanelHistory(productId, panel) {
@@ -482,6 +654,289 @@
       const diff = Math.round((d - launch) / stepMs);
       return { ...p, x: diff };
     });
+  }
+
+  // ── Section 0: single-product, multi-metric on shared timeline ─────────────
+
+  /** Stable per-metric line color, so a metric looks the same regardless of product. */
+  const METRIC_COLORS = {
+    reach:               '#3b82f6',  // blue
+    clicks:              '#06b6d4',  // cyan
+    conversions:         '#22c55e',  // green
+    new_users:           '#84cc16',  // lime
+    paying_users_iap:    '#fbbf24',  // amber
+    paying_users_copies: '#f59e0b',  // orange
+    active_users:        '#8b5cf6',  // violet
+    retained_7d:         '#ec4899',  // pink
+    retained_30d:        '#a855f7',  // purple
+    resurrected_7d:      '#f43f5e',  // rose
+    resurrected_30d:     '#e11d48',  // crimson
+    total_revenue:       '#10b981',  // emerald
+    arppu:               '#14b8a6',  // teal
+  };
+
+  function getProductType(productId) {
+    const p = state.products.find(x => x.id === productId);
+    return p && p.product_type ? p.product_type : 'paid';
+  }
+
+  function renderControls0() {
+    const host = document.getElementById('compare-0-controls');
+    if (!host) return;
+
+    // Default product = Pixel Dungeon (richest history), or first product if not present
+    if (!state.section0.productId && state.products.length) {
+      const pd = state.products.find(p => p.id === '6743334779111805');
+      state.section0.productId = pd ? pd.id : state.products[0].id;
+    }
+    const productId = state.section0.productId;
+    const productType = getProductType(productId);
+
+    // Drop metric selections that don't apply to the new product type
+    state.section0.selectedMetricKeys = state.section0.selectedMetricKeys.filter(k => {
+      const m = METRIC_BY_KEY[k];
+      return m && m.applies.includes(productType);
+    });
+    // Re-seed defaults if everything got dropped
+    if (!state.section0.selectedMetricKeys.length) {
+      state.section0.selectedMetricKeys = ['reach', 'conversions', 'active_users']
+        .filter(k => METRIC_BY_KEY[k] && METRIC_BY_KEY[k].applies.includes(productType));
+    }
+
+    const applicable = METRICS.filter(m => m.applies.includes(productType));
+    const grouped = {
+      funnel: applicable.filter(m => m.group === 'funnel'),
+      lifecycle: applicable.filter(m => m.group === 'lifecycle'),
+    };
+    const metricCheckbox = m => `
+      <label class="inline-flex items-center gap-1 text-xs px-2 py-1 bg-gray-800 rounded cursor-pointer hover:bg-gray-700">
+        <input type="checkbox" class="compare-0-metric" data-key="${m.key}"
+               ${state.section0.selectedMetricKeys.includes(m.key) ? 'checked' : ''} />
+        <span class="text-gray-200">${escapeHtml(m.label)}</span>
+      </label>`;
+
+    host.innerHTML = `
+      <div class="flex flex-wrap items-center gap-3 mb-3">
+        <label class="text-xs text-gray-500">产品:</label>
+        <select id="compare-0-product" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">
+          ${state.products.map(p => `<option value="${p.id}" ${p.id === productId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+        </select>
+        <label class="text-xs text-gray-500">颗粒度:</label>
+        <div class="flex rounded overflow-hidden text-xs">
+          ${renderGranularityPill('compare-0-gran', state.section0.granularity)}
+        </div>
+        <span class="text-xs text-gray-500">已选 ${state.section0.selectedMetricKeys.length} 个指标</span>
+      </div>
+      <div class="mb-2">
+        <div class="text-xs text-gray-500 mb-1">funnel · 曝光转化漏斗</div>
+        <div class="flex flex-wrap gap-1">${grouped.funnel.map(metricCheckbox).join('')}</div>
+      </div>
+      <div class="mb-3">
+        <div class="text-xs text-gray-500 mb-1">lifecycle · 活跃留存变现</div>
+        <div class="flex flex-wrap gap-1">${grouped.lifecycle.map(metricCheckbox).join('')}</div>
+      </div>
+      ${renderRangeRow('compare-0', state.availableWeeks0, state.section0.rangeStart, state.section0.rangeEnd)}
+    `;
+
+    host.querySelector('#compare-0-product').addEventListener('change', e => {
+      state.section0.productId = e.target.value;
+      // Reset range so it re-derives from the new product's available weeks
+      state.section0.rangeStart = null;
+      state.section0.rangeEnd = null;
+      renderControls0();
+      renderCharts0();
+    });
+    host.querySelectorAll('.compare-0-metric').forEach(el => {
+      el.addEventListener('change', () => {
+        const key = el.getAttribute('data-key');
+        const set = new Set(state.section0.selectedMetricKeys);
+        if (el.checked) set.add(key); else set.delete(key);
+        state.section0.selectedMetricKeys = [...set];
+        renderControls0();
+        renderCharts0();
+      });
+    });
+    host.querySelectorAll('.compare-0-gran').forEach(el => {
+      el.addEventListener('click', () => {
+        state.section0.granularity = el.getAttribute('data-gran');
+        renderControls0();
+        renderCharts0();
+      });
+    });
+    bindRangeRow('compare-0', state.availableWeeks0, (start, end) => {
+      state.section0.rangeStart = start;
+      state.section0.rangeEnd = end;
+      renderControls0();
+      renderCharts0();
+    });
+  }
+
+  async function renderCharts0() {
+    const host = document.getElementById('compare-0-chart');
+    const tableHost = document.getElementById('compare-0-table');
+    if (!host) return;
+    const productId = state.section0.productId;
+    if (!productId) { host.innerHTML = ''; if (tableHost) tableHost.innerHTML = ''; return; }
+
+    // Use a "spine" metric (active_users) to derive the available weeks dropdown.
+    const spineMetric = METRIC_BY_KEY['active_users'];
+    state.availableWeeks0 = await shadowAvailableWeeks([productId], spineMetric);
+    if (!state.section0.rangeStart || !state.availableWeeks0.includes(state.section0.rangeStart)
+        || !state.section0.rangeEnd || !state.availableWeeks0.includes(state.section0.rangeEnd)) {
+      const d = defaultRangeFromWeeks(state.availableWeeks0);
+      state.section0.rangeStart = d.start;
+      state.section0.rangeEnd = d.end;
+      renderControls0();
+    }
+
+    const productType = getProductType(productId);
+    const selectedMetrics = state.section0.selectedMetricKeys
+      .map(k => METRIC_BY_KEY[k])
+      .filter(m => m && m.applies.includes(productType));
+
+    // Dispose any previous ECharts instance on this host before rewriting
+    // innerHTML — otherwise the next echarts.init returns a ghost instance
+    // whose canvas has been wiped out, and the chart never appears.
+    const prev0 = echarts.getInstanceByDom(host);
+    if (prev0) prev0.dispose();
+
+    if (!selectedMetrics.length) {
+      host.innerHTML = '<div class="text-sm text-gray-500 text-center py-12">请勾选至少一个指标</div>';
+      if (tableHost) tableHost.innerHTML = '';
+      return;
+    }
+
+    host.innerHTML = '<div class="text-xs text-gray-500 py-12 text-center">loading…</div>';
+    if (tableHost) tableHost.innerHTML = '';
+
+    const period = state.section0.granularity === 'month' ? 'month'
+                 : state.section0.granularity === 'day'   ? 'day'
+                 : 'week';
+
+    // Fetch all selected metrics in parallel (cached after first load).
+    // Catch any individual-metric error so one bad metric doesn't break the
+    // whole render — the failing metric just renders as an empty line.
+    let metricsData;
+    try {
+      metricsData = await Promise.all(selectedMetrics.map(async m => ({
+        metric: m,
+        points: await fetchShadowSeries(productId, m, period, state.section0.rangeStart, state.section0.rangeEnd).catch(err => {
+          console.warn(`[section0] fetch failed for ${m.key}:`, err);
+          return [];
+        }),
+      })));
+    } catch (err) {
+      console.error('[section0] render failed:', err);
+      host.innerHTML = `<div class="text-sm text-red-400 text-center py-12">加载失败: ${escapeHtml(err && err.message ? err.message : String(err))}</div>`;
+      return;
+    }
+
+    // Union of all x values across the selected metrics, sorted ascending
+    const xs = [...new Set(metricsData.flatMap(d => d.points.map(p => p.x)))]
+      .sort((a, b) => String(a).localeCompare(String(b)));
+
+    if (!xs.length) {
+      host.innerHTML = '<div class="text-sm text-gray-500 text-center py-12">所选范围内无数据</div>';
+      if (tableHost) tableHost.innerHTML = '';
+      return;
+    }
+
+    // Build normalized series (% of max for each metric, so all share 0-100 Y axis).
+    // Stash the raw value as ECharts data {value, raw} so tooltip can show both.
+    const series = metricsData.map(({ metric, points }) => {
+      const byX = new Map(points.map(p => [p.x, p.y]));
+      const raws = xs.map(x => byX.has(x) ? byX.get(x) : null);
+      const nonNull = raws.filter(v => v != null && Number.isFinite(v));
+      const max = nonNull.length ? Math.max(...nonNull.map(Math.abs)) : 0;
+      const normed = raws.map(v => (v == null || !max) ? null : (v / max) * 100);
+      const data = normed.map((v, i) => ({ value: v, raw: raws[i] }));
+      const color = METRIC_COLORS[metric.key] || '#94a3b8';
+      return {
+        name: metric.label,
+        metricKey: metric.key,
+        type: 'line',
+        data,
+        connectNulls: true,
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 4,
+        itemStyle: { color },
+        lineStyle: { color, width: 2 },
+      };
+    });
+
+    const xa = buildCompareXAxes(xs, { fontSize: 11 });
+    const xAxes = Array.isArray(xa.xAxis)
+      ? xa.xAxis.map(x => ({ ...x, axisLabel: { color: '#64748b', fontSize: 11, ...(x.axisLabel || {}) } }))
+      : { ...xa.xAxis, axisLabel: { color: '#64748b', fontSize: 11, ...(xa.xAxis.axisLabel || {}) } };
+
+    host.innerHTML = '';
+    const chart = echarts.init(host, null, { renderer: 'canvas' });
+    chart.setOption({
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#1e2235',
+        borderColor: '#2a2d3e',
+        textStyle: { color: '#e2e8f0' },
+        formatter: params => {
+          if (!Array.isArray(params) || !params.length) return '';
+          const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
+          const body = params.map(s => {
+            const m = METRIC_BY_KEY[s.seriesName] || selectedMetrics.find(x => x.label === s.seriesName);
+            const raw = s.data && s.data.raw != null ? fmtMetricValue(m, s.data.raw) : '—';
+            const pct = s.value != null ? `${Math.round(s.value)}%` : '—';
+            return `${s.marker}${escapeHtml(s.seriesName)}: <b>${raw}</b> <span style="color:#94a3b8">(${pct} of max)</span>`;
+          }).join('<br/>');
+          return head + body;
+        },
+      },
+      legend: {
+        type: 'scroll', top: 0,
+        textStyle: { color: '#cbd5e1' },
+        pageTextStyle: { color: '#94a3b8' },
+      },
+      grid: { left: 56, right: 24, top: 40, bottom: 36 + (xa.extraGridBottom || 0), containLabel: true },
+      xAxis: xAxes,
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        axisLabel: { color: '#64748b', fontSize: 11, formatter: v => `${v}%` },
+        splitLine: { lineStyle: { color: '#1e2235' } },
+      },
+      series,
+    });
+
+    if (tableHost) drawTable0(tableHost, xs, metricsData);
+  }
+
+  function drawTable0(host, xs, metricsData) {
+    if (!xs.length || !metricsData.length) {
+      host.innerHTML = '<div class="text-xs text-gray-500 text-center py-3">no data</div>';
+      return;
+    }
+    // Show most recent 12 dates (descending for readability — newest at top)
+    const orderedXs = [...xs].reverse().slice(0, 12);
+    let html = `<table class="w-full text-left text-gray-300">
+      <thead><tr class="border-b border-gray-800">
+        <th class="py-1 pr-2">日期/周</th>
+        ${metricsData.map(d => {
+          const color = METRIC_COLORS[d.metric.key] || '#9ca3af';
+          return `<th class="py-1 pr-2 whitespace-nowrap" style="color: ${color}">${escapeHtml(d.metric.label)}</th>`;
+        }).join('')}
+      </tr></thead><tbody>`;
+    for (const x of orderedXs) {
+      html += `<tr class="border-b border-gray-900/60">
+        <td class="py-1 pr-2 text-gray-500 whitespace-nowrap">${x}</td>
+        ${metricsData.map(d => {
+          const pt = d.points.find(p => p.x === x);
+          return `<td class="py-1 pr-2 whitespace-nowrap">${pt ? fmtMetricValue(d.metric, pt.y) : '—'}</td>`;
+        }).join('')}
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    host.innerHTML = html;
   }
 
   // ── Section A: cross-product, same-dimension ────────────────────────────────
@@ -679,17 +1134,33 @@
     host.innerHTML = `<div class="text-xs text-gray-500 py-12 text-center">loading…</div>`;
     tableHost.innerHTML = '';
 
-    // Always fetch full available history (capped by FETCH_LIMIT_WEEKS via cache).
-    // Then filter by the user-picked date range so all selected products are
-    // plotted on the SAME calendar window — gap if a product has no data there.
-    const fullByPid = {};
+    // ── Shadow-layer data fetch ──────────────────────────────────────────────
+    // period maps granularity → shadow period tag.
+    const period = state.sectionA.granularity === 'month' ? 'month'
+                 : state.sectionA.granularity === 'day'   ? 'day'
+                 : 'week';
+
+    // For launch-align we need the full history to compute the launch date;
+    // pass a wide range so the shadow cache fetches everything at once.
+    const isLaunch = state.sectionA.timeAlign === 'launch';
+
+    // Day-period: shadow rows are keyed by the actual calendar date (Mon–Sun).
+    // The range pickers use week-end Sundays, so the first data day of the first
+    // selected week is rangeStart − 6 (Monday).
+    const queryStart = isLaunch ? SHADOW_WIDE_START
+                     : period === 'day' ? addDaysIso(state.sectionA.rangeStart, -6)
+                     : state.sectionA.rangeStart;
+    const queryEnd   = isLaunch ? SHADOW_WIDE_END : state.sectionA.rangeEnd;
+
+    // Fetch shadow series for each product (parallel, cached after first load).
+    const seriesByPid = {};
     await Promise.all(ids.map(async pid => {
-      fullByPid[pid] = await fetchComposite(pid, m);
+      seriesByPid[pid] = await fetchShadowSeries(pid, m, period, queryStart, queryEnd);
     }));
 
-    // Recompute the union of available weeks now that the metric (and possibly
-    // the products) may have changed; refresh range defaults if missing.
-    state.availableWeeksA = unionWeeks(fullByPid);
+    // Refresh available weeks from shadow (period='week') — decoupled from snapshot model.
+    const freshWeeks = await shadowAvailableWeeks(ids, m);
+    state.availableWeeksA = freshWeeks;
     if (!state.sectionA.rangeStart || !state.sectionA.rangeEnd
         || !state.availableWeeksA.includes(state.sectionA.rangeStart)
         || !state.availableWeeksA.includes(state.sectionA.rangeEnd)) {
@@ -699,26 +1170,17 @@
     }
 
     const productsData = ids.map(pid => {
-      const snapshots = fullByPid[pid];
-      // Filter by user-picked range (calendar mode only — launch align uses
-      // raw series and replots by week-since-launch index).
-      const filtered = state.sectionA.timeAlign === 'calendar'
-        ? filterSnapshotsByRange(snapshots, state.sectionA.rangeStart, state.sectionA.rangeEnd)
-        : snapshots;
-      const series = buildSeries(filtered, m, state.sectionA.granularity);
-      const launch = inferLaunchDate(snapshots);  // launch from full history, not filtered
-      const aligned = state.sectionA.timeAlign === 'launch'
-        ? realignToLaunch(series, launch, state.sectionA.granularity)
-        : series;
+      let series = seriesByPid[pid] || [];
+      if (isLaunch && series.length) {
+        const launchDate = series[0].date;
+        // Reuse existing realignToLaunch — granularity drives step size.
+        series = realignToLaunch(series, launchDate, state.sectionA.granularity);
+      }
       const product = state.products.find(p => p.id === pid);
-      return { pid, name: product ? product.name : pid, series: aligned };
+      return { pid, name: product ? product.name : pid, series };
     });
 
-    // Re-render controls now that availableWeeks may have grown — keeps the
-    // From/To dropdowns in sync. We do this via a short-circuit re-render rather
-    // than redoing the data fetch.
     renderControlsA();
-
     drawChartA(host, productsData, m);
     drawTableA(tableHost, productsData, m);
   }
@@ -759,7 +1221,7 @@
           const body = params.map(s => `${s.marker}${s.seriesName}: <b>${fmtMetricValue(metric, s.value)}</b>`).join('<br/>');
           return head + body;
         } },
-      legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+      legend: { type: 'scroll', textStyle: { color: '#cbd5e1' }, pageTextStyle: { color: '#94a3b8' }, top: 0 },
       grid: { left: 56, right: 24, top: 40, bottom: 36 + xaA.extraGridBottom, containLabel: true },
       xAxis: xaA.xAxis,
       yAxis: { type: 'value',
@@ -1062,26 +1524,77 @@
 
   // ── Public API ──────────────────────────────────────────────────────────────
 
+  /**
+   * Tab definitions — single source of truth. Each tab knows its pane id, the
+   * tab button id, and the two render functions to run on activation.
+   */
+  const TABS = {
+    single: { paneId: 'compare-pane-single', tabBtnId: 'compare-tab-single',
+              render: async () => { renderControls0(); await renderCharts0(); } },
+    multi:  { paneId: 'compare-pane-multi',  tabBtnId: 'compare-tab-multi',
+              render: async () => { renderControlsA(); await renderChartA(); } },
+    pair:   { paneId: 'compare-pane-pair',   tabBtnId: 'compare-tab-pair',
+              render: async () => { renderControlsB(); await renderPairsB(); } },
+  };
+
+  /**
+   * Switch the active compare tab. Updates tab-button styling, shows/hides panes,
+   * disposes ECharts instances inside the leaving pane to free memory, and lazy-
+   * renders the entering pane's content.
+   */
+  async function showCompareTab(name) {
+    if (!TABS[name]) return;
+    // Dispose ECharts instances in non-active panes so we don't pile up
+    // canvases across tab switches.
+    for (const [key, def] of Object.entries(TABS)) {
+      if (key === name) continue;
+      const pane = document.getElementById(def.paneId);
+      if (!pane) continue;
+      pane.querySelectorAll('div').forEach(el => {
+        const inst = echarts.getInstanceByDom(el);
+        if (inst) inst.dispose();
+      });
+    }
+    // Update visibility + tab button styling
+    for (const [key, def] of Object.entries(TABS)) {
+      const pane = document.getElementById(def.paneId);
+      const btn  = document.getElementById(def.tabBtnId);
+      if (pane) pane.classList.toggle('hidden', key !== name);
+      if (btn) {
+        btn.classList.toggle('tab-active',   key === name);
+        btn.classList.toggle('tab-inactive', key !== name);
+      }
+    }
+    state.activeTab = name;
+    await TABS[name].render();
+  }
+
   async function activate({ products }) {
     state.products = products || [];
     if (!state.initialized) {
       state.initialized = true;
     }
-    renderControlsA();
-    await renderChartA();
-    renderControlsB();
-    await renderPairsB();
+    await showCompareTab(state.activeTab || 'single');
   }
+
+  // Expose the tab switcher for the inline onclick handlers in index.html.
+  window.showCompareTab = showCompareTab;
 
   window.ComparePage = {
     activate,
+    showCompareTab,
     // Exposed for unit tests.
     _internals: {
-      mapDaily, kpiNumeric, computePayingUsersDaily, computePayingUsersWeek,
+      mapDaily, mapDailyTotalRevenueNet, kpiNumeric,
+      computePayingUsersDaily, computePayingUsersWeek,
       buildSeries, realignToLaunch, shiftSeriesBackward,
       productTypeShort, addDaysIso, filterSnapshotsByRange, unionWeeks,
       defaultRangeFromWeeks, applyWeeksPreset,
       METRICS, METRIC_BY_KEY, PRODUCT_PAIRS, PRODUCT_COLORS,
+      fetchShadowSeries, fetchShadowAll, shadowAvailableWeeks,
+      SHADOW_WIDE_START, SHADOW_WIDE_END,
+      renderGranularityPill, renderRangeRow, bindRangeRow,
+      buildCompareXAxes, fmtMetricValue, escapeHtml,
     },
   };
 })();

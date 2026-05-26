@@ -140,6 +140,8 @@
     class="mode-tab tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">📊 单品数据</button>
   <button onclick="showMode('compare')" id="mode-tab-compare"
     class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">🔬 对比分析</button>
+  <button onclick="showMode('finance')" id="mode-tab-finance"
+    class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">💰 财务分析</button>
 </div>
 
 <!-- ── Mode: Single Product ── -->
@@ -457,7 +459,7 @@
     <!-- KPI Row (from DOM-scraped values) -->
     <div id="revenue-kpi-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
 
-    <!-- Row 1: Total revenue | Add-on content revenue (2 tabs) -->
+    <!-- Row 1: Total revenue (4-component stacked) | Add-on content revenue (tabs USD/Entitlements) -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
@@ -484,26 +486,24 @@
       </div>
     </div>
 
-    <!-- Paid: App sales revenue + Copies sold (hidden for free_iap) -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only hidden">
+    <!-- Row 2 (paid-only): App sales (tabs USD / Copies sold) | App entitlements -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only">
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
-          <div class="text-sm font-semibold text-gray-300">App Sales Revenue</div>
-          <div class="text-lg font-bold text-green-400" id="kpi-card-rev-app-sales">—</div>
+          <div class="text-sm font-semibold text-gray-300">App sales revenue</div>
+          <div class="flex items-center gap-2">
+            <div class="text-base font-bold text-green-400" id="kpi-card-rev-app-sales">—</div>
+            <div class="flex gap-1">
+              <button onclick="switchCardTab('rev-app-sales','usd')" data-cardtab="rev-app-sales-usd"
+                class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Revenue (USD)</button>
+              <button onclick="switchCardTab('rev-app-sales','copies')" data-cardtab="rev-app-sales-copies"
+                class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Copies sold</button>
+            </div>
+          </div>
         </div>
-        <div class="chart-container" id="chart-rev-app-sales"></div>
+        <div id="rev-app-sales-usd" class="card-tab-content"><div class="chart-container" id="chart-rev-app-sales"></div></div>
+        <div id="rev-app-sales-copies" class="card-tab-content hidden"><div class="chart-container" id="chart-rev-copies-sold"></div></div>
       </div>
-      <div class="card p-4">
-        <div class="flex items-center justify-between mb-3">
-          <div class="text-sm font-semibold text-gray-300">Copies Sold</div>
-          <div class="text-lg font-bold text-blue-400" id="kpi-card-rev-copies">—</div>
-        </div>
-        <div class="chart-container" id="chart-rev-copies-sold"></div>
-      </div>
-    </div>
-
-    <!-- Row 2: App entitlements (grant table) | Revenue by item table -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
         <div class="flex items-center justify-between mb-3">
           <div class="text-sm font-semibold text-gray-300">App entitlements</div>
@@ -511,24 +511,28 @@
         </div>
         <div class="chart-container" id="chart-app-entitlements"></div>
       </div>
-      <div class="card p-4" style="min-height:336px">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content revenue by item</div>
-        <div id="revenue-items-table" class="overflow-x-auto"></div>
-      </div>
     </div>
 
-    <!-- Paid: Refunds + Refunds by reason (hidden for free_iap) -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 paid-only hidden">
-      <div class="card p-4">
+    <!-- Row 3: Refunds (app+addon stacked) | Add-on revenue by item (pie chart) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4 has-refunds">
         <div class="flex items-center justify-between mb-3">
-          <div class="text-sm font-semibold text-gray-300">Refunds</div>
+          <div class="text-sm font-semibold text-gray-300">Refunds (app + addon)</div>
           <div class="text-lg font-bold text-red-400" id="kpi-card-rev-refunds">—</div>
         </div>
         <div class="chart-container" id="chart-rev-refunds"></div>
       </div>
-      <div class="card p-4" style="min-height:336px">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Refunds by Reason</div>
-        <div id="revenue-refunds-table" class="overflow-x-auto"></div>
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content revenue by item</div>
+        <div class="chart-container" id="chart-revenue-items-pie"></div>
+      </div>
+    </div>
+
+    <!-- Row 4: Refunds by reason (pie chart) — half width, empty right -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 has-refunds">
+      <div class="card p-4">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Refunds by reason</div>
+        <div class="chart-container" id="chart-revenue-refunds-pie"></div>
       </div>
     </div>
   </div>
@@ -659,33 +663,61 @@
 </div><!-- /#mode-single -->
 
 <!-- ── Mode: Comparison Analysis ── -->
-<div id="mode-compare" class="hidden px-6 py-4 space-y-6">
-  <!-- Section A: cross-product, same-dimension -->
-  <section id="compare-section-a" class="space-y-3">
-    <div class="flex items-baseline justify-between">
-      <h2 class="text-lg font-semibold text-white">A · 跨产品同维度对比</h2>
-      <div class="text-xs text-gray-500">同一指标，多产品横向对比</div>
-    </div>
-    <div id="compare-a-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
-    <!-- Chart + data table side-by-side on wide screens (lg+); stack on narrow. -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-      <div id="compare-a-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
-           style="min-height: 360px;"></div>
-      <div id="compare-a-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
-    </div>
-  </section>
+<div id="mode-compare" class="hidden">
+  <!-- Compare-mode tab bar (3 tabs, compact like the top-level mode tabs) -->
+  <div class="px-6 pt-4 pb-0 flex items-center gap-2">
+    <button onclick="showCompareTab('single')" id="compare-tab-single"
+      class="tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">单产品多指标对比</button>
+    <button onclick="showCompareTab('multi')" id="compare-tab-multi"
+      class="tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">多产品单指标对比</button>
+    <button onclick="showCompareTab('pair')" id="compare-tab-pair"
+      class="tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">双产品多指标对比</button>
+  </div>
 
-  <!-- Section B: paired-product, cross-dimension -->
-  <section id="compare-section-b" class="space-y-3">
-    <div class="flex items-baseline justify-between">
-      <h2 class="text-lg font-semibold text-white">B · 配对产品跨维度对比</h2>
-      <div class="text-xs text-gray-500">免费引流 ⇄ 付费产品的因果耦合（PD-DF, HS-HF 并列）</div>
-    </div>
-    <div id="compare-b-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
-    <!-- 2 pairs (PD-DF, HS-HF) side-by-side on wide screens; stack on narrow. -->
-    <div id="compare-b-pairs" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
-  </section>
+  <div class="px-6 py-4 space-y-6">
+    <!-- Pane: 单产品多指标对比 (single product × multiple metrics on shared timeline) -->
+    <section id="compare-pane-single" class="space-y-3">
+      <div id="compare-0-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div id="compare-0-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
+             style="min-height: 440px;"></div>
+        <div id="compare-0-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
+      </div>
+    </section>
+
+    <!-- Pane: 多产品单指标对比 (multiple products × one metric) -->
+    <section id="compare-pane-multi" class="hidden space-y-3">
+      <div id="compare-a-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div id="compare-a-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
+             style="min-height: 360px;"></div>
+        <div id="compare-a-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
+      </div>
+    </section>
+
+    <!-- Pane: 双产品多指标对比 (paid ⇄ free-referral pair coupling, 5 pairs) -->
+    <section id="compare-pane-pair" class="hidden space-y-3">
+      <div class="text-xs text-gray-500">免费引流 ⇄ 付费产品的因果耦合，5 对：PD-DF / HS-HF / BF-FF / HN-SF / RE-EF</div>
+      <div id="compare-b-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+      <div id="compare-b-pairs" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
+    </section>
+  </div>
 </div><!-- /#mode-compare -->
+
+<!-- ── Mode: Financial Analysis ── -->
+<div id="mode-finance" class="hidden">
+  <div class="px-6 py-4 space-y-3">
+    <!-- Multi-product × single-metric (ported from Compare > Section A); when
+         the selected metric is 总收入, an additional aggregate (sum across the
+         selected products) is overlaid on the chart and added to the table. -->
+    <div id="finance-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      <div id="finance-chart" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"
+           style="min-height: 360px;"></div>
+      <div id="finance-table" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs"></div>
+    </div>
+  </div>
+</div><!-- /#mode-finance -->
 
 <!-- Footer -->
 <div class="px-6 py-3 border-t border-gray-800 text-xs text-gray-600 flex justify-between">
@@ -696,6 +728,7 @@
 <script src="./periodUtils.js"></script>
 <script src="./chartUtils.js"></script>
 <script src="./comparePage.js"></script>
+<script src="./financePage.js"></script>
 <script src="./loginPage.js"></script>
 <script src="./usersPage.js"></script>
 <script>
@@ -966,10 +999,16 @@ function updateMultiPeriodNotice() {
     notice.textContent = '';
     return;
   }
+  // Revenue panel aggregates correctly across any range (per 2026-05-22 spec —
+  // all daily CSV values are additive). Other panels still show "—" for KPIs
+  // because their metrics (active_users, retained_*, arppu) overlap across
+  // weeks and can't be summed without double-counting. Pie chart breakdowns
+  // (addon items / refunds by reason) have no daily dimension so they sum
+  // across weeks/months but inside a non-month boundary may be approximate.
   notice.style.display = '';
   notice.textContent = currentGranularity === 'monthly'
-    ? '已选多个月份。跨月 KPI 准确聚合暂未实现 — KPI 卡显示 "—"。如需查看 KPI 数值，请把 From 和 To 选为同一个月。'
-    : '已选多个自然周。跨周 KPI 准确聚合暂未实现 — KPI 卡显示 "—"。日颗粒度图表仍按所选范围展示。如需查看 KPI 数值，请把 From 和 To 选为同一周。';
+    ? '已选多个月份。收入面板的 KPI 与堆叠图按日聚合（精确）；其他面板的 KPI 仍显示最近月份的快照（跨月不可加）。'
+    : '已选多个自然周。收入面板的 KPI 与堆叠图按日聚合（精确）；其他面板的 KPI 仍显示最近周的快照（跨周不可加）。';
 }
 
 /** Format a YYYY-MM-DD month-end as a human label, e.g. '2026-03-31' → '2026-03 March'. */
@@ -1261,6 +1300,72 @@ function fmtUSDInt(n) {
   if (n == null) return '—';
   return '$' + Math.round(n).toLocaleString('en-US');
 }
+/** Compact USD for axis labels: $1.2K / $3.4M / -$45 */
+function fmtUSDShort(n) {
+  if (n == null) return '—';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs >= 1e6) return sign + '$' + (abs / 1e6).toFixed(1) + 'M';
+  if (abs >= 1e3) return sign + '$' + (abs / 1e3).toFixed(1) + 'K';
+  return sign + '$' + Math.round(abs);
+}
+
+/** Aggregate revenue scalars from daily ts_* arrays. Revenue panel is fully
+ *  additive per 2026-05-22 spec — summing daily CSV values is the canonical
+ *  way to compute KPIs for any selected time range. */
+function aggregateRevenueScalars(r) {
+  const out = {
+    gross_revenue: 0, net_revenue: 0,
+    app_sales: 0, addon_revenue: 0,
+    app_refunds: 0, addon_refunds: 0, total_refunds: 0,
+    copies_sold: 0, app_entitlements: 0, addon_entitlements: 0,
+  };
+  (r.ts_total_revenue || []).forEach(row => {
+    const v = Math.abs(row.revenue || 0);
+    const isRefund = row.type === 'refunds';
+    const isAddon = row.component === 'addon';
+    if (isRefund) {
+      out.total_refunds += v;
+      if (isAddon) out.addon_refunds += v; else out.app_refunds += v;
+    } else {
+      if (isAddon) out.addon_revenue += v; else out.app_sales += v;
+    }
+  });
+  out.gross_revenue = out.app_sales + out.addon_revenue;
+  out.net_revenue = out.gross_revenue - out.total_refunds;
+  out.copies_sold       = (r.ts_copies_sold        || []).reduce((s, p) => s + (Number(p.value) || 0), 0);
+  out.app_entitlements  = (r.ts_entitlement_grants || []).reduce((s, p) => s + (Number(p.count) || 0), 0);
+  out.addon_entitlements = (r.ts_addon_entitlements || []).reduce((s, p) => s + (Number(p.value) || 0), 0);
+  return out;
+}
+
+/** Convert YYYY-MM-DD to the week-end Sunday it belongs to (Mon-Sun week). */
+function weekEndSunday(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr + 'T00:00:00');
+  if (isNaN(d.getTime())) return dateStr;
+  const dow = d.getDay(); // 0=Sun
+  const daysUntilSun = (7 - dow) % 7;
+  d.setDate(d.getDate() + daysUntilSun);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Bucket a per-day records list to per-week (Mon-Sun) by summing numeric
+ *  fields. Used when granularity='monthly' so revenue bars become weekly. */
+function bucketDailyByWeek(records, valueKeys) {
+  const buckets = new Map();
+  for (const d of records) {
+    const sunday = weekEndSunday(d.date);
+    if (!buckets.has(sunday)) {
+      const empty = { date: sunday };
+      for (const k of valueKeys) empty[k] = 0;
+      buckets.set(sunday, empty);
+    }
+    const b = buckets.get(sunday);
+    for (const k of valueKeys) b[k] += Number(d[k]) || 0;
+  }
+  return [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
 function fmtPct(n) {
   if (n == null) return '—';
   return (n * 100).toFixed(1) + '%';
@@ -1402,18 +1507,22 @@ function renderKpiCards(containerId, cards) {
 // ── Top-level mode switch (single-product / compare) ─────────────────────────
 let currentMode = 'single';
 function showMode(name) {
-  if (name !== 'single' && name !== 'compare') return;
+  if (name !== 'single' && name !== 'compare' && name !== 'finance') return;
   currentMode = name;
   document.getElementById('mode-single').classList.toggle('hidden', name !== 'single');
   document.getElementById('mode-compare').classList.toggle('hidden', name !== 'compare');
+  document.getElementById('mode-finance').classList.toggle('hidden', name !== 'finance');
   document.querySelectorAll('.mode-tab').forEach(el => {
     el.className = el.className.replace('tab-active', 'tab-inactive');
   });
   const tab = document.getElementById('mode-tab-' + name);
   tab.className = tab.className.replace('tab-inactive', 'tab-active');
-  // Lazy-init compare page on first visit; let it manage its own data fetches.
+  // Lazy-init compare/finance pages on first visit; each manages own fetches.
   if (name === 'compare' && typeof ComparePage !== 'undefined') {
     ComparePage.activate({ products: window.allProducts || [] });
+  }
+  if (name === 'finance' && typeof FinancePage !== 'undefined') {
+    FinancePage.activate({ products: window.allProducts || [] });
   }
 }
 
@@ -1970,70 +2079,122 @@ function renderRevenue() {
   const r = allData.revenue;
   if (!r) return;
 
-  // KPI source-of-truth: scraped DOM value only. No CSV-derived fallbacks.
-  // If a KPI wasn't captured by the scraper, render '—' rather than reduce
-  // the time-series CSV — mixing sources made the cards quietly diverge from
-  // the platform's own header values.
-  const kpis = r.kpis;
   const isPaid = currentProduct && currentProduct.product_type === 'paid';
+
+  // ── Aggregate scalars from the daily ts_* arrays so KPI cards reflect the
+  //    selected time range, not just the most-recent week. The revenue panel
+  //    is fully additive (per 2026-05-22 spec): summing daily CSV values
+  //    across any week/month/range yields the correct total. ──
+  const agg = aggregateRevenueScalars(r);
   const kpiItems = [
-    { label: 'Total Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_total_revenue')) || '—', color: 'text-green-400' },
+    { label: 'Total Revenue (Net)', value: fmtUSDInt(agg.net_revenue), color: 'text-green-400' },
   ];
   if (isPaid) {
-    kpiItems.push({ label: 'App Sales Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_sales_revenue')) || '—', color: 'text-green-400' });
-    kpiItems.push({ label: 'Copies Sold', value: kpiDisplayValue(getKpi(kpis, 'revenue_copies_sold')) || '—', color: 'text-blue-400' });
+    kpiItems.push({ label: 'App Sales Revenue', value: fmtUSDInt(agg.app_sales), color: 'text-green-400' });
+    kpiItems.push({ label: 'Copies Sold', value: fmt(agg.copies_sold), color: 'text-blue-400' });
   }
   kpiItems.push(
-    { label: 'App Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_app_entitlements')) || '—', color: 'text-blue-400' },
-    { label: 'Add-on Revenue', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_revenue_usd')) || '—', color: 'text-green-400' },
-    { label: 'Add-on Entitlements', value: kpiDisplayValue(getKpi(kpis, 'revenue_addon_entitlements')) || '—', color: 'text-blue-400' },
+    { label: 'App Entitlements', value: fmt(agg.app_entitlements), color: 'text-blue-400' },
+    { label: 'Add-on Revenue', value: fmtUSDInt(agg.addon_revenue), color: 'text-green-400' },
+    { label: 'Add-on Entitlements', value: fmt(agg.addon_entitlements), color: 'text-blue-400' },
   );
-  if (isPaid) {
-    kpiItems.push({ label: 'Refunds', value: kpiDisplayValue(getKpi(kpis, 'revenue_refunds')) || '—', color: 'text-red-400' });
+  if (isPaid || agg.total_refunds > 0) {
+    kpiItems.push({ label: 'Refunds', value: fmtUSDInt(agg.total_refunds), color: 'text-red-400' });
   }
   renderKpiCards('revenue-kpi-row', kpiItems);
 
+  // Legacy: keep `kpis` available for any remaining DOM-KPI-driven callers.
+  const kpis = r.kpis;
+
   // ── In-card KPI badges (mirror the per-card chart's headline number) ──
-  const kpiText = label => kpiDisplayValue(getKpi(kpis, label)) || '—';
-  document.getElementById('kpi-card-rev-total').textContent = kpiText('revenue_total_revenue');
-  document.getElementById('kpi-card-rev-app-sales').textContent = kpiText('revenue_app_sales_revenue');
-  document.getElementById('kpi-card-rev-copies').textContent = kpiText('revenue_copies_sold');
-  document.getElementById('kpi-card-rev-entitlements').textContent = kpiText('revenue_app_entitlements');
-  document.getElementById('kpi-card-rev-refunds').textContent = kpiText('revenue_refunds');
-  setTabKpi('rev-addon', 'usd', kpiText('revenue_addon_revenue_usd'));
-  setTabKpi('rev-addon', 'ent', kpiText('revenue_addon_entitlements'));
+  // In-card KPI badges — same source as the top KPI row (agg from ts_*), so
+  // they reflect the selected time range, not single-week DOM scrape.
+  const setKpiBadge = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  setKpiBadge('kpi-card-rev-total',        fmtUSDInt(agg.net_revenue));
+  setKpiBadge('kpi-card-rev-app-sales',    fmtUSDInt(agg.app_sales));
+  setKpiBadge('kpi-card-rev-entitlements', fmt(agg.app_entitlements));
+  setKpiBadge('kpi-card-rev-refunds',      fmtUSDInt(agg.total_refunds));
+  setKpiBadge('kpi-card-rev-addon',        fmtUSDInt(agg.addon_revenue));
+  setTabKpi('rev-app-sales', 'usd',    fmtUSDInt(agg.app_sales));
+  setTabKpi('rev-app-sales', 'copies', fmt(agg.copies_sold));
+  applyTabKpi('rev-app-sales', activeTab('rev-app-sales') || 'usd');
+  setTabKpi('rev-addon', 'usd', fmtUSDInt(agg.addon_revenue));
+  setTabKpi('rev-addon', 'ent', fmt(agg.addon_entitlements));
   applyTabKpi('rev-addon', activeTab('rev-addon') || 'usd');
 
-  // ── 1. Total revenue (purchases + refunds, always both series) ──
+  // ── 1. Total revenue — 4-component stacked bar
+  //   App sales + Addon purchases stack UP (positive Y).
+  //   App refunds + Addon refunds stack DOWN (negative Y).
+  //   Bars are per-day when granularity='weekly', per-week (Mon-Sun) when
+  //   granularity='monthly' (multi-month aggregates daily data into weekly
+  //   bars per user spec 2026-05-22). ──
   if (r.ts_total_revenue && r.ts_total_revenue.length) {
     const byDate = new Map();
     r.ts_total_revenue.forEach(row => {
-      if (!byDate.has(row.date)) byDate.set(row.date, { date: row.date, purchases: 0, refunds: 0 });
+      if (!byDate.has(row.date)) byDate.set(row.date, { date: row.date, app_sales: 0, addon: 0, app_refunds: 0, addon_refunds: 0 });
       const d = byDate.get(row.date);
-      if (row.type === 'refunds') d.refunds += Math.abs(row.revenue || 0);
-      else d.purchases += row.revenue || 0;
+      const v = Math.abs(row.revenue || 0);
+      const isRefund = row.type === 'refunds';
+      const isAddon = row.component === 'addon';
+      if (isRefund && isAddon)    d.addon_refunds += v;
+      else if (isRefund)          d.app_refunds   += v;
+      else if (isAddon)           d.addon         += v;
+      else                        d.app_sales     += v;
     });
-    const rows = filterByRange([...byDate.values()]);
+    let rows = filterByRange([...byDate.values()]);
+    if (currentGranularity === 'monthly' && rows.length > 7) {
+      rows = bucketDailyByWeek(rows, ['app_sales', 'addon', 'app_refunds', 'addon_refunds']);
+    }
     const dates = rows.map(d => shortDate(d.date));
     const c = baseChart('chart-daily-revenue');
-    if (c) c.setOption(lineOpts(dates, [
-      { name: 'Purchases', data: rows.map(d => +d.purchases.toFixed(1)) },
-      { name: 'Refunds', data: rows.map(d => +(-d.refunds).toFixed(1)) },
-    ]));
+    if (c) c.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', backgroundColor: '#1e2235', borderColor: '#2a2d3e', textStyle: { color: '#e2e8f0' },
+        formatter: params => {
+          if (!Array.isArray(params) || !params.length) return '';
+          const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
+          let net = 0;
+          const body = params.map(s => { net += (s.value || 0); return `${s.marker}${s.seriesName}: <b>${fmtUSD(Math.abs(s.value || 0))}</b>`; }).join('<br/>');
+          return head + body + `<div style="margin-top:4px;color:#94a3b8;font-size:11px">净收入: <b>${fmtUSD(net)}</b></div>`;
+        } },
+      legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+      grid: { left: 56, right: 24, top: 40, bottom: 36, containLabel: true },
+      xAxis: { type: 'category', data: dates, axisLabel: { color: '#64748b', fontSize: 10, rotate: dates.length > 18 ? 45 : 0 }, axisLine: { lineStyle: { color: '#2a2d3e' } } },
+      yAxis: { type: 'value', axisLabel: { color: '#64748b', fontSize: 10, formatter: v => fmtUSDShort(Math.abs(v)) }, splitLine: { lineStyle: { color: '#1e2235' } } },
+      series: [
+        { name: 'App sales',         type: 'bar', stack: 'rev', itemStyle: { color: '#22c55e' }, data: rows.map(d => +d.app_sales.toFixed(2)) },
+        { name: 'Addon purchases',   type: 'bar', stack: 'rev', itemStyle: { color: '#86efac' }, data: rows.map(d => +d.addon.toFixed(2)) },
+        { name: 'App refunds',       type: 'bar', stack: 'rev', itemStyle: { color: '#ef4444' }, data: rows.map(d => +(-d.app_refunds).toFixed(2)) },
+        { name: 'Addon refunds',     type: 'bar', stack: 'rev', itemStyle: { color: '#fca5a5' }, data: rows.map(d => +(-d.addon_refunds).toFixed(2)) },
+      ],
+    });
   }
 
   // ── 2. Add-on content revenue (2 tabs: Revenue USD / Entitlements) ──
   if (r.ts_addon_revenue && r.ts_addon_revenue.length) {
-    const rows = filterByRange(r.ts_addon_revenue);
+    let rows = filterByRange(r.ts_addon_revenue);
+    if (currentGranularity === 'monthly' && rows.length > 7) {
+      rows = bucketDailyByWeek(rows, ['revenue', 'entitlements']);
+    }
     const dates = rows.map(d => shortDate(d.date));
     // Tab 1: Revenue (USD) — render if visible
     const renderAddonRev = () => {
       const c = baseChart('chart-addon-revenue');
-      if (c) c.setOption(lineOpts(dates, [{ name: 'Revenue (USD)', data: rows.map(d => +d.revenue.toFixed(1)) }]));
+      if (c) c.setOption(lineOpts(dates, [{ name: 'Revenue (USD)', data: rows.map(d => +(d.revenue || 0).toFixed(1)) }]));
     };
-    // Tab 2: Entitlements — from ts_addon_entitlements or fallback to ts_addon_revenue.entitlements
-    const entRows = r.ts_addon_entitlements && r.ts_addon_entitlements.length
-      ? filterByRange(r.ts_addon_entitlements) : rows;
+    // Tab 2: Entitlements — prefer ts_addon_entitlements; bucket by week when monthly.
+    let entRows;
+    if (r.ts_addon_entitlements && r.ts_addon_entitlements.length) {
+      entRows = filterByRange(r.ts_addon_entitlements);
+      if (currentGranularity === 'monthly' && entRows.length > 7) {
+        entRows = bucketDailyByWeek(entRows, ['value']);
+      }
+    } else {
+      entRows = rows;  // already bucketed if monthly
+    }
     const entDates = entRows.map(d => shortDate(d.date));
     const renderAddonEnt = () => {
       const c = baseChart('chart-rev-addon-ent');
@@ -2048,18 +2209,20 @@ function renderRevenue() {
     else _pendingChartRenders['rev-addon-ent'] = renderAddonEnt;
   }
 
-  // ── 3. App entitlements (time series by grant reason) ──
+  // ── 3. App entitlements (time series by grant reason; weekly bucket when monthly) ──
   if (r.ts_entitlement_grants && r.ts_entitlement_grants.length) {
     const filtered = filterByRange(r.ts_entitlement_grants);
-    // Group by date, then by grant_reason
+    // Group by (date|week-end) then by grant_reason
+    const useWeekBucket = currentGranularity === 'monthly' && filtered.length > 7;
     const dateMap = {};
     const reasonSet = new Set();
     filtered.forEach(g => {
       if (!g.date) return;
-      if (!dateMap[g.date]) dateMap[g.date] = {};
+      const bucketKey = useWeekBucket ? weekEndSunday(g.date) : g.date;
+      if (!dateMap[bucketKey]) dateMap[bucketKey] = {};
       const reason = g.grant_reason || 'Unknown';
       reasonSet.add(reason);
-      dateMap[g.date][reason] = (dateMap[g.date][reason] || 0) + g.count;
+      dateMap[bucketKey][reason] = (dateMap[bucketKey][reason] || 0) + g.count;
     });
     const dates = Object.keys(dateMap).sort();
     const reasons = [...reasonSet];
@@ -2074,72 +2237,128 @@ function renderRevenue() {
 
   // ── 4. Add-on content revenue by item ─���
   if (r.addon_items && r.addon_items.length) {
-    document.getElementById('revenue-items-table').innerHTML = `
-      <table class="w-full text-xs">
-        <thead><tr class="border-b border-gray-700">
-          <th class="text-left py-2 pr-4 text-gray-500">Item</th>
-          <th class="text-right py-2 pr-4 text-gray-500">Revenue (USD)</th>
-          <th class="text-right py-2 pr-4 text-gray-500">Entitlements</th>
-          <th class="text-right py-2 text-gray-500">First Time</th>
-        </tr></thead>
-        <tbody>
-          ${r.addon_items.map(item => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
-            <td class="py-2 pr-4 text-gray-300 max-w-xs truncate">${escapeHtml(item.item) || '—'}</td>
-            <td class="py-2 pr-4 text-right font-semibold text-green-400">${fmtUSD(item.revenue)}</td>
-            <td class="py-2 pr-4 text-right text-gray-300">${item.entitlements != null ? fmt(item.entitlements) : '—'}</td>
-            <td class="py-2 text-right text-gray-300">${item.first_time != null ? fmt(item.first_time) : '—'}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>`;
+    // CSV only has [Add-on content item, Revenue (USD)] — no entitlements/first_time.
+    // Render as pie chart so users can compare item shares at a glance.
+    const items = r.addon_items
+      .filter(i => i.revenue && i.revenue > 0)
+      .sort((a, b) => (b.revenue || 0) - (a.revenue || 0));
+    const c = baseChart('chart-revenue-items-pie');
+    if (c) c.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'item', backgroundColor: '#1e2235', borderColor: '#2a2d3e', textStyle: { color: '#e2e8f0' },
+        formatter: p => `${escapeHtml(p.name)}<br/>Revenue: <b>${fmtUSD(p.value)}</b> (${p.percent}%)` },
+      legend: { type: 'scroll', orient: 'vertical', right: 8, top: 'middle', textStyle: { color: '#cbd5e1', fontSize: 11 } },
+      series: [{
+        type: 'pie',
+        radius: ['38%', '70%'],
+        center: ['38%', '50%'],
+        avoidLabelOverlap: true,
+        itemStyle: { borderColor: '#0b0f1f', borderWidth: 1 },
+        label: { color: '#cbd5e1', fontSize: 10, formatter: '{b}\n{d}%' },
+        labelLine: { lineStyle: { color: '#475569' } },
+        data: items.map(i => ({ name: i.item || '—', value: +(i.revenue || 0).toFixed(2) })),
+      }],
+    });
   }
 
-  // ── Paid: App sales revenue + Copies sold + Refunds ──
+  // ── Paid: App sales revenue (USD/Copies tabs; bucket weekly when monthly) ──
   if (isPaid) {
-    // Ensure paid-only containers are visible (may not have been unhidden yet if panel was hidden during product switch)
     document.querySelectorAll('#panel-revenue .paid-only').forEach(el => el.classList.remove('hidden'));
 
+    // App sales USD tab
     if (r.ts_app_sales_revenue && r.ts_app_sales_revenue.length) {
-      const rows = filterByRange(r.ts_app_sales_revenue);
-      const c = baseChart('chart-rev-app-sales');
-      if (c) c.setOption(lineOpts(rows.map(d => shortDate(d.date)), [
-        { name: 'App Sales (USD)', data: rows.map(d => d.value), area: true },
-      ]));
-    }
-    if (r.ts_copies_sold && r.ts_copies_sold.length) {
-      const rows = filterByRange(r.ts_copies_sold);
-      const c = baseChart('chart-rev-copies-sold');
-      if (c) c.setOption(barOpts(rows.map(d => shortDate(d.date)), [
-        { name: 'Copies Sold', data: rows.map(d => d.value) },
-      ]));
-    }
-    if (r.ts_refunds && r.ts_refunds.length) {
-      const rows = filterByRange(r.ts_refunds);
-      const c = baseChart('chart-rev-refunds');
-      if (c) c.setOption(lineOpts(rows.map(d => shortDate(d.date)), [
-        { name: 'Refunds (USD)', data: rows.map(d => d.value) },
-      ]));
-    }
-    if (r.ts_refunds_by_reason && r.ts_refunds_by_reason.length) {
-      const tableEl = document.getElementById('revenue-refunds-table');
-      if (tableEl) {
-        tableEl.innerHTML = `
-          <table class="w-full text-xs">
-            <thead><tr class="border-b border-gray-700">
-              <th class="text-left py-2 pr-4 text-gray-500">Reason</th>
-              <th class="text-right py-2 text-gray-500">Revenue Lost (USD)</th>
-            </tr></thead>
-            <tbody>
-              ${r.ts_refunds_by_reason.map(row => `<tr class="border-b border-gray-800 hover:bg-gray-800/30">
-                <td class="py-2 pr-4 text-gray-300">${escapeHtml(row.reason) || '—'}</td>
-                <td class="py-2 text-right text-red-400 font-semibold">${fmtUSD(row.revenue)}</td>
-              </tr>`).join('')}
-            </tbody>
-          </table>`;
+      let rows = filterByRange(r.ts_app_sales_revenue);
+      if (currentGranularity === 'monthly' && rows.length > 7) {
+        rows = bucketDailyByWeek(rows, ['value']);
       }
+      const renderUsd = () => {
+        const c = baseChart('chart-rev-app-sales');
+        if (c) c.setOption(lineOpts(rows.map(d => shortDate(d.date)), [
+          { name: 'App Sales (USD)', data: rows.map(d => d.value), area: true },
+        ]));
+      };
+      const usdTab = document.getElementById('rev-app-sales-usd');
+      if (usdTab && !usdTab.classList.contains('hidden')) renderUsd();
+      else _pendingChartRenders['rev-app-sales-usd'] = renderUsd;
+    }
+    // Copies sold tab
+    if (r.ts_copies_sold && r.ts_copies_sold.length) {
+      let rows = filterByRange(r.ts_copies_sold);
+      if (currentGranularity === 'monthly' && rows.length > 7) {
+        rows = bucketDailyByWeek(rows, ['value']);
+      }
+      const renderCopies = () => {
+        const c = baseChart('chart-rev-copies-sold');
+        if (c) c.setOption(barOpts(rows.map(d => shortDate(d.date)), [
+          { name: 'Copies Sold', data: rows.map(d => d.value) },
+        ]));
+      };
+      const copiesTab = document.getElementById('rev-app-sales-copies');
+      if (copiesTab && !copiesTab.classList.contains('hidden')) renderCopies();
+      else _pendingChartRenders['rev-app-sales-copies'] = renderCopies;
     }
   } else {
-    // Hide paid-only sections for free products
     document.querySelectorAll('#panel-revenue .paid-only').forEach(el => el.classList.add('hidden'));
+  }
+
+  // ── Refunds (app + addon stacked) — visible for any product that has refunds (paid + free_iap with addon refunds) ──
+  const refundsContainers = document.querySelectorAll('#panel-revenue .has-refunds');
+  if (r.ts_refunds && r.ts_refunds.length) {
+    refundsContainers.forEach(el => el.classList.remove('hidden'));
+    let rows = filterByRange(r.ts_refunds);
+    if (currentGranularity === 'monthly' && rows.length > 7) {
+      rows = bucketDailyByWeek(rows, ['app', 'addon', 'value']);
+    }
+    const dates = rows.map(d => shortDate(d.date));
+    const c = baseChart('chart-rev-refunds');
+    if (c) c.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', backgroundColor: '#1e2235', borderColor: '#2a2d3e', textStyle: { color: '#e2e8f0' },
+        formatter: params => {
+          const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
+          let total = 0;
+          const body = params.map(s => { total += (s.value || 0); return `${s.marker}${s.seriesName}: <b>${fmtUSD(s.value || 0)}</b>`; }).join('<br/>');
+          return head + body + `<div style="margin-top:4px;color:#94a3b8;font-size:11px">合计退款: <b>${fmtUSD(total)}</b></div>`;
+        } },
+      legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+      grid: { left: 56, right: 24, top: 36, bottom: 36, containLabel: true },
+      xAxis: { type: 'category', data: dates, axisLabel: { color: '#64748b', fontSize: 10, rotate: dates.length > 18 ? 45 : 0 }, axisLine: { lineStyle: { color: '#2a2d3e' } } },
+      yAxis: { type: 'value', axisLabel: { color: '#64748b', fontSize: 10, formatter: v => fmtUSDShort(v) }, splitLine: { lineStyle: { color: '#1e2235' } } },
+      series: [
+        { name: 'App refunds',   type: 'bar', stack: 'ref', itemStyle: { color: '#ef4444' }, data: rows.map(d => +(d.app   || 0).toFixed(2)) },
+        { name: 'Addon refunds', type: 'bar', stack: 'ref', itemStyle: { color: '#fca5a5' }, data: rows.map(d => +(d.addon || 0).toFixed(2)) },
+      ],
+    });
+  } else {
+    refundsContainers.forEach(el => el.classList.add('hidden'));
+  }
+
+  // ── Refunds by reason — pie chart ──
+  if (r.ts_refunds_by_reason && r.ts_refunds_by_reason.length) {
+    // CSV has no Date column; aggregate across the selected range by reason
+    const byReason = new Map();
+    r.ts_refunds_by_reason.forEach(row => {
+      const key = (row.reason || '').trim().toLowerCase() || 'unknown';
+      byReason.set(key, { reason: row.reason || 'Unknown', revenue: (byReason.get(key)?.revenue || 0) + (row.revenue || 0) });
+    });
+    const items = [...byReason.values()].filter(i => i.revenue > 0).sort((a, b) => b.revenue - a.revenue);
+    const c = baseChart('chart-revenue-refunds-pie');
+    if (c) c.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'item', backgroundColor: '#1e2235', borderColor: '#2a2d3e', textStyle: { color: '#e2e8f0' },
+        formatter: p => `${escapeHtml(p.name)}<br/>Refunds: <b>${fmtUSD(p.value)}</b> (${p.percent}%)` },
+      legend: { type: 'scroll', orient: 'vertical', right: 8, top: 'middle', textStyle: { color: '#cbd5e1', fontSize: 11 } },
+      series: [{
+        type: 'pie',
+        radius: ['38%', '70%'],
+        center: ['38%', '50%'],
+        avoidLabelOverlap: true,
+        itemStyle: { borderColor: '#0b0f1f', borderWidth: 1 },
+        label: { color: '#cbd5e1', fontSize: 10, formatter: '{b}\n{d}%' },
+        labelLine: { lineStyle: { color: '#475569' } },
+        data: items.map(i => ({ name: i.reason, value: +i.revenue.toFixed(2) })),
+      }],
+    });
   }
 }
 
@@ -3031,13 +3250,16 @@ async function pollSchedulerHealth() {
 
     if (lr) {
       window._lastSchedulerRunAt = lr.at;
-      const isFailure = ['error', 'rate-limited', 'partial'].includes(lr.status);
+      // 'partial' means some panels returned no_data (platform lag, expected) — not a banner-worthy failure.
+      const isFailure = ['error', 'rate-limited'].includes(lr.status);
 
       if (isFailure) {
-        // Always render the banner (unless the operator has explicitly
-        // dismissed THIS run). Subsequent polls just update detail text.
-        if (_bannerDismissedFor !== lr.at) {
+        // Suppress the banner while a new run is in progress — the old
+        // lastRun is stale and the new run may succeed.
+        if (!res.running && _bannerDismissedFor !== lr.at) {
           showSchedulerErrorBanner(lr);
+        } else if (res.running) {
+          hideSchedulerErrorBanner();
         }
       } else if (lr.status === 'success') {
         // Auto-hide on the first successful run we observe.

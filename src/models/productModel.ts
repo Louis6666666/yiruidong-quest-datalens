@@ -1,5 +1,14 @@
 import { getDb } from '@config/database';
-import type { Product, ProductType } from '../types/panels';
+import type { Product, ProductType, ScraperFlags } from '../types/panels';
+
+function parseProduct(row: unknown): Product {
+  const r = row as Record<string, unknown>;
+  let scraper_flags: ScraperFlags | null = null;
+  if (typeof r.scraper_flags === 'string' && r.scraper_flags.trim()) {
+    try { scraper_flags = JSON.parse(r.scraper_flags); } catch { /* leave null */ }
+  }
+  return { ...r, scraper_flags } as Product;
+}
 
 export interface CreateProductInput {
   id: string; // Meta App ID
@@ -14,15 +23,12 @@ export interface CreateProductInput {
 
 export const ProductModel = {
   findAll(): Product[] {
-    return getDb()
-      .prepare('SELECT * FROM products ORDER BY name')
-      .all() as Product[];
+    return (getDb().prepare('SELECT * FROM products ORDER BY name').all()).map(parseProduct);
   },
 
   findById(id: string): Product | undefined {
-    return getDb()
-      .prepare('SELECT * FROM products WHERE id = ?')
-      .get(id) as Product | undefined;
+    const row = getDb().prepare('SELECT * FROM products WHERE id = ?').get(id);
+    return row ? parseProduct(row) : undefined;
   },
 
   upsert(input: CreateProductInput): Product {

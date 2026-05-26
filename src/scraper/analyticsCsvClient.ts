@@ -5,8 +5,25 @@ import { env } from '@config/env';
 import { logger } from '@config/logger';
 import { detectRateLimit, RateLimitError } from './rateLimit';
 import { assertNotCoolingDown, recordMetaAction } from './pacing';
-import { assertPageHealthy } from './pageState';
+import { assertPageHealthy, PageUnavailableError } from './pageState';
 import type { Product } from '../types/panels';
+import { resetByNavigation, withResetOnEmpty } from '@meta/elements/resetByNavigation';
+import {
+  addDays,
+  formatDate,
+  parseLocalDate,
+  diffDays,
+  getAnalyticsPanelUrl,
+  getAnalyticsDateRange,
+  isCurrentAnalyticsPanel,
+  isCurrentAnalyticsDateRange,
+} from '@meta/urls';
+import type { AnalyticsDateRange, AnalyticsDateRangeInput, PanelPath } from '@meta/urls';
+
+// Re-export URL/date primitives so existing `@scraper/analyticsCsvClient`
+// callers (scheduler, panel scrapers, scripts) keep working unchanged.
+export { addDays, formatDate, parseLocalDate, getAnalyticsPanelUrl, getAnalyticsDateRange } from '@meta/urls';
+export type { AnalyticsDateRange, AnalyticsDateRangeInput, PanelPath } from '@meta/urls';
 
 export interface CsvDownload {
   label: string;
@@ -29,26 +46,7 @@ export interface PanelDownloadResult {
   kpis: ChartKpi[];
 }
 
-export interface AnalyticsDateRange {
-  /** Inclusive start date, YYYY-MM-DD. */
-  startDate: string;
-  /** Inclusive end date, YYYY-MM-DD. */
-  endDate: string;
-  /** Meta Analytics uses an exclusive end query date. */
-  endExclusiveDate: string;
-  /** Snapshot date stored in panel tables. */
-  snapshotDate: string;
-  periodDays: number;
-}
-
-export interface AnalyticsDateRangeInput {
-  startDate?: string;
-  endDate?: string;
-}
-
-export type FunnelAttribution = 'last-touch surface' | 'event surface';
-
-export type PanelPath = 'overview' | 'funnel' | 'revenue' | 'add-on-content' | 'user-engagement';
+// FunnelAttribution type moved to @collectors/funnel (re-exported at file bottom for backward compat).
 
 // All pauses are jittered ranges classified by whether they sit between two
 // simulated user inputs (.click / keyboard / mouse.wheel) or between non-input
@@ -164,7 +162,7 @@ async function humanScrollSurvey(page: Page, label: string): Promise<void> {
   }
 }
 
-async function humanScrollIntoView(page: Page, locator: Locator, label: string): Promise<void> {
+export async function humanScrollIntoView(page: Page, locator: Locator, label: string): Promise<void> {
   const viewport = page.viewportSize() ?? { width: 1440, height: 900 };
   const margin = Math.min(120, Math.floor(viewport.height * 0.15));
 
@@ -198,6 +196,34 @@ async function humanScrollIntoView(page: Page, locator: Locator, label: string):
   await waitAfterInput(page, `scroll-into-view ${label} (final)`);
 }
 
+/**
+ * Open a product's analytics panel at the target date range.
+ *
+ * Contract — restored 2026-05-22 to match the OLD flow that fullBackfill /
+ * Hermes / ScrapingWorker have used successfully for ~6 months:
+ *
+ *   1. If we're NOT on this product+panel: page.goto with date params in the
+ *      URL. The URL ?start/?end/?preset=custom drive Meta's data filter on
+ *      the initial cold load — CSV downloads will reflect the target window.
+ *      The caller then runs its KPI scrape + downloads BEFORE picker is ever
+ *      invoked; this is the "first interaction batch" that primes the page.
+ *
+ *   2. If we ARE on this product+panel AND the URL date params already match
+ *      the target: return immediately (idempotent re-entry).
+ *
+ *   3. If we ARE on this product+panel but the URL date differs from target:
+ *      use the in-page picker (setAnalyticsDateRange). Picker only works
+ *      AFTER step 1's full download cycle has run at least once — that batch
+ *      of interactions is what makes Meta's calendar grid render reliably
+ *      on subsequent CUSTOM-clicks. Trying to call picker on a freshly-loaded
+ *      panel (no prior downloads) silently fails: dialog opens, CUSTOM-click
+ *      registers, but calendar grid never appears.
+ *
+ * The 2026-05-22 "always call picker" rewrite broke contract step 1 — it
+ * removed the goto-only path on iter 1, then iter 1's picker had no prior
+ * interactions to lean on. Restoring step 1 lets the full-backfill iteration
+ * pattern (iter 1 = URL nav, iter 2..N = picker) work again.
+ */
 export async function openAnalyticsPanel(
   page: Page,
   product: Product,
@@ -206,10 +232,8 @@ export async function openAnalyticsPanel(
 ): Promise<void> {
   const range = getAnalyticsDateRange(dateRange);
 
-  // Product-first backfills call the same scraper repeatedly for consecutive
-  // weeks. When we are already on this product/panel, prefer Meta's own date
-  // range picker instead of a full page.goto. If the UI interaction is brittle
-  // on a real page, fall back to the old URL-navigation path below.
+  // Step 2 + 3: already on this product/panel — prefer in-page picker
+  // (or short-circuit if URL already matches target).
   if (isCurrentAnalyticsPanel(page.url(), product.id, panel)) {
     if (isCurrentAnalyticsDateRange(page.url(), range)) {
       logger.info(`[analytics] ${product.id}/${panel} already on ${range.startDate}..${range.endDate}; reusing page`);
@@ -233,6 +257,13 @@ export async function openAnalyticsPanel(
     logger.warn(`[analytics] falling back to URL navigation for ${product.id}/${panel}: ${range.startDate}..${range.endDate}`);
   }
 
+  // Step 1: not on the panel yet (or picker fallback). Single page.goto with
+  // date params. Meta's cold load returns default 28-day data regardless of
+  // ?start/?end — that is EXPECTED here. The CSVs the caller downloads on
+  // iter 1 are the priming interaction batch that makes the picker (and URL
+  // params on subsequent gotos) work for iter 2..N. Callers running a true
+  // backfill MUST accept iter 1 as a throwaway and re-fetch its target week
+  // after the session is warm.
   const url = getAnalyticsPanelUrl(product.id, panel, dateRange);
   const started = Date.now();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: env.SCRAPER_TIMEOUT_MS });
@@ -244,38 +275,32 @@ export async function openAnalyticsPanel(
     logger.warn(`[analytics] networkidle did not fire after goto ${product.id}/${panel} ${range.startDate}..${range.endDate}: ${err instanceof Error ? err.message : err}`);
   });
   assertNotCoolingDown();
-  // No fixed input-gap here: page.goto/networkidle are non-input ops, and the
-  // humanScrollSurvey below provides plenty of natural spacing before the next
-  // .click() the panel scraper will issue.
   logger.info(`[analytics] page URL load complete for ${product.id}/${panel}: ${range.startDate}..${range.endDate} in ${Date.now() - started}ms`);
 
-  // Throw early if Meta has rate-limited us so the caller can back off cleanly.
-  // networkidle failing is itself a strong rate-limit signal — Meta either
-  // never finished serving the page or kept retrying blocked requests. In
-  // that case scan the DOM aggressively (and treat empty body as suspicious).
   const limit = await detectRateLimit(page);
   if (limit) throw limit;
   if (networkidleFailed) {
-    // Sometimes the page text is brief enough that no rate-limit phrase
-    // matches. If networkidle never fired AND the page is shorter than a
-    // viewport, that's almost certainly Meta either throttling us or
-    // serving a blank error page. Engage cooldown so we don't burn through
-    // the rest of the run on dead requests.
     const docHeight = await page.evaluate(() => document.body?.scrollHeight ?? 0).catch(() => 0);
     const vp = page.viewportSize() ?? { width: 1440, height: 900 };
     if (docHeight > 0 && docHeight < vp.height + 100) {
+      await assertPageHealthy(page, `openAnalyticsPanel ${product.id}/${panel} ${range.startDate}..${range.endDate} [short-page pre-check]`);
       logger.warn(`[analytics] networkidle failed AND page is short (${docHeight}px ≤ viewport+100); treating as rate limit`);
-      throw new RateLimitError(
-        `Suspected rate limit: networkidle did not fire and page is empty (${docHeight}px)`,
-      );
+      throw new RateLimitError(`Suspected rate limit: networkidle did not fire and page is empty (${docHeight}px)`);
     }
   }
 
-  // Centralized page-state check — catches "Unable to Load Content", auth
-  // redirects, generic Meta error pages, etc. Throws PageUnavailableError or
-  // RateLimitError so caller can fast-skip without waiting 60s for elements
-  // that will never appear.
-  await assertPageHealthy(page, `openAnalyticsPanel ${product.id}/${panel} ${range.startDate}..${range.endDate}`);
+  try {
+    await assertPageHealthy(page, `openAnalyticsPanel ${product.id}/${panel} ${range.startDate}..${range.endDate}`);
+  } catch (err) {
+    if (err instanceof PageUnavailableError && err.state.kind === 'no_data') {
+      logger.warn(`[analytics] no_data on first open of ${product.id}/${panel}; navigation-reset retry`);
+      await resetByNavigation(page, product, panel, dateRange);
+      await assertPageHealthy(page, `openAnalyticsPanel ${product.id}/${panel} ${range.startDate}..${range.endDate} [post-reset]`);
+      logger.info(`[analytics] reset cleared no_data for ${product.id}/${panel}`);
+    } else {
+      throw err;
+    }
+  }
 
   // Scroll-survey on first arrival so lazy-loaded sections render before
   // the panel-scraper goes hunting for download buttons.
@@ -326,6 +351,20 @@ export async function setAnalyticsDateRange(
     }
   }
 
+  // After CUSTOM-click, the calendar grid lazy-renders. Wait until a month
+  // header (e.g. "September 2024", "May 2026") is actually present before
+  // letting clickCalendarDay's month-walk logic run — otherwise
+  // readVisibleCalendarMonth returns null on the first probe and the walker
+  // exits immediately without clicking any arrow (2026-05-22 bug).
+  await page.waitForFunction(() => {
+    const dialog = document.querySelector('[role="dialog"], [role="grid"], [aria-modal="true"]');
+    const scope = dialog ?? document.body;
+    const text = (scope.textContent ?? '').toLowerCase();
+    return /\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}\b/.test(text);
+  }, { timeout: 10_000 }).catch(() => {
+    logger.warn('[analytics] calendar month header not visible within 10s after CUSTOM click');
+  });
+
   const startClicked = await clickCalendarDay(page, start, 'start');
   if (!startClicked) return false;
   await waitAfterInput(page, `select start date ${startDate}`);
@@ -351,7 +390,7 @@ export async function setAnalyticsDateRange(
   recordMetaAction('click');
   await waitForResponse;
   assertNotCoolingDown();
-  await page.waitForLoadState('networkidle').catch((err) => {
+  await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch((err) => {
     logger.warn(`[analytics] networkidle did not fire after date apply ${startDate}..${endDate}: ${err instanceof Error ? err.message : err}`);
   });
   assertNotCoolingDown();
@@ -372,513 +411,13 @@ export async function setAnalyticsDateRange(
   return true;
 }
 
-export function getAnalyticsPanelUrl(
-  productId: string,
-  panel?: PanelPath,
-  dateRange?: AnalyticsDateRangeInput,
-): string {
-  const base = `https://developers.meta.com/horizon/manage/applications/${encodeURIComponent(productId)}/analytics`;
-  const path = !panel || panel === 'overview' ? `${base}/` : `${base}/${panel}/`;
-  const range = getAnalyticsDateRange(dateRange);
-  const params = new URLSearchParams({
-    start: range.startDate,
-    end: range.endExclusiveDate,
-    preset: 'custom',
-  });
-  return `${path}?${params.toString()}`;
-}
+// getAnalyticsPanelUrl + getAnalyticsDateRange moved to @meta/urls.
+// Imported above and re-exported for backward compat.
 
-export function getAnalyticsDateRange(
-  dateRange?: AnalyticsDateRangeInput,
-  now = new Date(),
-): AnalyticsDateRange {
-  const configuredStart = dateRange?.startDate ?? env.SCRAPER_START_DATE;
-  const configuredEnd = dateRange?.endDate ?? env.SCRAPER_END_DATE;
 
-  if (configuredStart && configuredEnd) {
-    const start = parseLocalDate(configuredStart);
-    const end = parseLocalDate(configuredEnd);
-    if (!start || !end || end < start) {
-      throw new Error(`Invalid analytics date range: ${configuredStart} to ${configuredEnd}`);
-    }
 
-    return {
-      startDate: formatDate(start),
-      endDate: formatDate(end),
-      endExclusiveDate: formatDate(addDays(end, 1)),
-      snapshotDate: formatDate(end),
-      periodDays: diffDays(start, end) + 1,
-    };
-  }
 
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const daysSinceMonday = (today.getDay() + 6) % 7;
-  const thisWeekMonday = addDays(today, -daysSinceMonday);
-  const previousMonday = addDays(thisWeekMonday, -7);
-  const previousSunday = addDays(thisWeekMonday, -1);
 
-  return {
-    startDate: formatDate(previousMonday),
-    endDate: formatDate(previousSunday),
-    endExclusiveDate: formatDate(thisWeekMonday),
-    snapshotDate: formatDate(previousSunday),
-    periodDays: 7,
-  };
-}
-
-export async function downloadFunnelCsvs(
-  page: Page,
-  product: Product,
-  options: {
-    dateRange?: AnalyticsDateRangeInput;
-    attribution?: FunnelAttribution;
-  } = {},
-): Promise<PanelDownloadResult> {
-  const downloads: CsvDownload[] = [];
-  const kpis: ChartKpi[] = [];
-  const attribution = options.attribution ?? 'last-touch surface';
-  const range = getAnalyticsDateRange(options.dateRange);
-  const sd = range.snapshotDate;
-  const isMonthly = range.periodDays >= 28;
-
-  // Monthly mode: per operator instruction, skip last-touch entirely. Only
-  // event-surface monthly is in scope until Meta backfills monthly last-touch.
-  if (isMonthly && attribution === 'last-touch surface') {
-    logger.info(`[funnel] monthly last-touch deferred per operator policy; skipping ${product.id} ${range.startDate}..${range.endDate}`);
-    return { downloads, kpis };
-  }
-
-  await openAnalyticsPanel(page, product, 'funnel', options.dateRange);
-  logger.info(`[funnel] entering setFunnelAttribution for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
-  const chartRefreshed = await setFunnelAttribution(page, attribution);
-  logger.info(`[funnel] setFunnelAttribution returned chartRefreshed=${chartRefreshed} for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
-
-  // Quick-fail: if graphql didn't fire after attribution switch, the chart
-  // hasn't repopulated. Download CSV buttons may still exist on the page but
-  // clicking them either downloads stale CSVs from the previous attribution
-  // (worse than nothing — would persist wrong data) or stays unresponsive
-  // and 30s-waits per button. Either way, no useful download is happening
-  // for this (date, attribution) tuple — return empty so the caller marks
-  // this scrape as failed and moves on. Saves ~60s/month on doomed scrapes
-  // (HS/PD funnel pre-cutoff, 2025-11 transitional).
-  //
-  // Monthly bypass: the rationale above is CSV-specific. On monthly we read
-  // KPI numbers from the DOM (which renders even when graphql is cached/
-  // already settled from a previous visit), so a missing graphql signal
-  // isn't grounds to skip — try the DOM scrape regardless.
-  if (!chartRefreshed && !isMonthly) {
-    logger.warn(`[funnel] skipping download phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution} — chart did not refresh (no graphql response)`);
-    return { downloads, kpis };
-  }
-  if (!chartRefreshed && isMonthly) {
-    logger.info(`[funnel] proceeding with monthly DOM scrape despite chartRefreshed=false (combobox may have been a no-op)`);
-  }
-  logger.info(`[funnel] starting ${isMonthly ? 'KPI scrape' : 'CSV download'} phase for ${product.id} ${range.startDate}..${range.endDate} attribution=${attribution}`);
-
-  // Monthly: skip CSV downloads; capture per-tab KPI numbers from the chart
-  // section. Each time-series tab (Reach / Clicks / Conversions / Wishlist
-  // adds) displays a single headline total above its chart that represents
-  // the natural-month sum the operator wants. Surface breakdown JSON
-  // (surface_totals / surface_rates) stays NULL on monthly — frontend can
-  // derive surface mix from weekly snapshots if needed.
-  const maybeDownload = isMonthly
-    ? async (_i: number, _label: string) => undefined
-    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
-
-  // Funnel conversion CSVs (app_funnel_steps / reach_to_conversion) are redundant —
-  // surface_totals "All" row contains the same data plus wishlist column.
-  //
-  // Bug fixed 2026-04-30: Meta's UI remembers the last selected tab across
-  // navigations, so a fresh page load could land on the "Conversion rates"
-  // tab from a previous session. The first download then captured rates
-  // content under the totals label, leaving panel_funnel reach/clicks/
-  // conversions NULL for ~12 affected weeks. Click the totals tab explicitly
-  // before download. Try multiple known tab names — Meta has used "Totals"
-  // and "Events" historically; clickTab returns false silently if the tab
-  // doesn't exist, so trying a list is safe.
-  for (const name of ['Totals', 'Events', 'Surface totals']) {
-    if (await clickTab(page, name)) break;
-  }
-  await maybeDownload(1, 'funnel_events_by_surface_totals');
-  await clickTab(page, 'Conversion rates');
-  await maybeDownload(1, 'funnel_events_by_surface_conversion_rates');
-
-  // Monthly: funnel KPIs live as 4 big-font numbers at the top of the page
-  // (the funnel diagram totals), not anchored to Download CSV buttons. Pull
-  // them in document order — Meta renders them left-to-right as
-  // Reach → Clicks → Conversions → Adds (matches the chart-tab order used
-  // in the weekly CSV path above).
-  if (isMonthly) {
-    const funnelTotals = await page.evaluate(() => {
-      const big: { value: string; numeric: number; top: number }[] = [];
-      const candidates = document.querySelectorAll('*');
-      for (let i = 0; i < candidates.length; i++) {
-        const el = candidates[i] as HTMLElement;
-        const fs = parseFloat(window.getComputedStyle(el).fontSize) || 0;
-        if (fs < 28) continue;
-        const direct = Array.from(el.childNodes)
-          .filter(n => n.nodeType === Node.TEXT_NODE)
-          .map(n => (n.textContent ?? '').trim())
-          .join('');
-        if (!direct) continue;
-        // Strict: a comma-grouped integer (1,234 / 12,345 / 867,116). The
-        // funnel diagram uses this format; we deliberately ignore non-comma
-        // numbers (axis labels, percentages, etc).
-        if (!/^[\d]{1,3}(,[\d]{3})+$/.test(direct)) continue;
-        const numeric = parseInt(direct.replace(/,/g, ''), 10);
-        if (!Number.isFinite(numeric)) continue;
-        big.push({ value: direct, numeric, top: el.getBoundingClientRect().top });
-      }
-      // Sort top-to-bottom, then by document order at the same line.
-      big.sort((a, b) => a.top - b.top);
-      // Dedup adjacent identicals (some pages render shadow DOM mirrors).
-      const out: { value: string; numeric: number }[] = [];
-      for (const item of big) {
-        if (out.length && out[out.length - 1].value === item.value && Math.abs((out[out.length - 1] as any).top - item.top) < 5) continue;
-        out.push({ value: item.value, numeric: item.numeric });
-      }
-      return out.slice(0, 4);
-    }).catch(() => [] as { value: string; numeric: number }[]);
-
-    const labels = ['funnel_kpi_reach', 'funnel_kpi_clicks', 'funnel_kpi_conversions', 'funnel_kpi_app_adds_to_wishlist'];
-    for (let i = 0; i < funnelTotals.length && i < labels.length; i++) {
-      const v = funnelTotals[i];
-      kpis.push({ label: labels[i], value: v.value, numeric: v.numeric });
-      logger.info(`[kpi] "${labels[i]}": ${v.value} (${v.numeric})`);
-    }
-  }
-
-  // For weekly path only: still iterate the per-tab CSVs.
-  if (!isMonthly) {
-    for (const tab of ['Reach', 'Clicks', 'Conversions', 'App adds to wishlist']) {
-      await clickTab(page, tab);
-      await maybeDownload(2, `funnel_time_series_${slug(tab)}`);
-    }
-  }
-
-  if (!isMonthly) {
-    await clickTab(page, 'Funnel Steps from Unique Clicks');
-    await maybeDownload(3, 'funnel_conversion_time_series_unique_clicks');
-    await clickTab(page, 'Conversions from Wishlist in Last 90 Days');
-    await maybeDownload(3, 'funnel_conversion_time_series_wishlist_90d');
-
-    await maybeDownload(4, 'funnel_wishlist_time_series');
-  }
-  return { downloads, kpis };
-}
-
-export async function downloadRevenueCsvs(
-  page: Page,
-  product: Product,
-  dateRange?: AnalyticsDateRangeInput,
-): Promise<PanelDownloadResult> {
-  const downloads: CsvDownload[] = [];
-  const kpis: ChartKpi[] = [];
-  const range = getAnalyticsDateRange(dateRange);
-  const sd = range.snapshotDate;
-  // Monthly mode (period_days >= 28): Meta's monthly view returns aggregated
-  // CSVs (by item, not by date) that don't fit the weekly per-day schema. We
-  // collect KPI cards from the DOM only — daily-granularity series are
-  // assembled from weekly snapshots in the frontend. See memory
-  // feedback_monthly_no_csv.md.
-  const isMonthly = range.periodDays >= 28;
-  const maybeDownload = isMonthly
-    ? async (_i: number, _label: string) => undefined
-    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
-  await openAnalyticsPanel(page, product, 'revenue', dateRange);
-
-  const isPaid = product.product_type === 'paid';
-
-  // Count download buttons to detect page layout
-  const buttonCount = await page.locator('[role=button]:has-text("Download CSV")').count();
-  logger.info(`[revenue] ${product.name}: ${buttonCount} download buttons found (isPaid=${isPaid}, isMonthly=${isMonthly})`);
-
-  if (isPaid) {
-    // Paid product layout has extra sections:
-    //   0: Total revenue
-    //   1: App sales revenue (Tab: Revenue USD / Copies sold) — NEW
-    //   2: App entitlements
-    //   3: Add-on content revenue (Tab: Revenue USD / Entitlements)
-    //   4: Add-on content items
-    //   5: Refunds — NEW
-    //   6: Refunds by reason — NEW
-
-    // 1. Total revenue — KPI + CSV
-    const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
-    if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
-    await maybeDownload(0, 'revenue_total_revenue');
-
-    // 2. App sales revenue — Tab ① Revenue (USD) — KPI + CSV
-    const kpiAppSales = await scrapeChartKpi(page, 1, 'revenue_app_sales_revenue');
-    if (kpiAppSales) kpis.push(kpiAppSales);
-    await maybeDownload(1, 'revenue_app_sales_revenue');
-
-    // 2. App sales revenue — Tab ② Copies sold — KPI + CSV
-    await clickTab(page, 'Copies sold');
-    const kpiCopies = await scrapeChartKpi(page, 1, 'revenue_copies_sold');
-    if (kpiCopies) kpis.push(kpiCopies);
-    await maybeDownload(1, 'revenue_copies_sold');
-
-    // Switch back to Revenue (USD) tab for next sections
-    await clickTab(page, 'Revenue (USD)');
-
-    // 3. App entitlements — KPI + CSV
-    const kpiAppEnt = await scrapeChartKpi(page, 2, 'revenue_app_entitlements');
-    if (kpiAppEnt) kpis.push(kpiAppEnt);
-    await maybeDownload(2, 'revenue_app_entitlements');
-
-    // 4. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
-    const kpiAddonUsd = await scrapeChartKpi(page, 3, 'revenue_addon_revenue_usd');
-    if (kpiAddonUsd) kpis.push(kpiAddonUsd);
-    await maybeDownload(3, 'revenue_addon_revenue_usd');
-
-    // 4. Add-on content revenue — Tab ② Entitlements — KPI + CSV
-    await clickTab(page, 'Entitlements');
-    const kpiAddonEnt = await scrapeChartKpi(page, 3, 'revenue_addon_entitlements');
-    if (kpiAddonEnt) kpis.push(kpiAddonEnt);
-    await maybeDownload(3, 'revenue_addon_entitlements');
-
-    // 5. Add-on content items (table)
-    await maybeDownload(4, 'revenue_addon_items');
-
-    // 6. Refunds — KPI + CSV
-    const kpiRefunds = await scrapeChartKpi(page, 5, 'revenue_refunds');
-    if (kpiRefunds) kpis.push(kpiRefunds);
-    await maybeDownload(5, 'revenue_refunds');
-
-    // 7. Refunds by reason (table)
-    await maybeDownload(6, 'revenue_refunds_by_reason');
-  } else {
-    // Free (IAP) product layout — original 5 sections:
-    //   0: Total revenue
-    //   1: App entitlements
-    //   2: Add-on content revenue (Tab: Revenue USD / Entitlements)
-    //   3: Add-on content items
-
-    // 1. Total revenue — KPI + CSV
-    const kpiTotalRevenue = await scrapeChartKpi(page, 0, 'revenue_total_revenue');
-    if (kpiTotalRevenue) kpis.push(kpiTotalRevenue);
-    await maybeDownload(0, 'revenue_total_revenue');
-
-    // 2. App entitlements — KPI + CSV
-    const kpiAppEnt = await scrapeChartKpi(page, 1, 'revenue_app_entitlements');
-    if (kpiAppEnt) kpis.push(kpiAppEnt);
-    await maybeDownload(1, 'revenue_app_entitlements');
-
-    // 3. Add-on content revenue — Tab ① Revenue (USD) — KPI + CSV
-    const kpiAddonUsd = await scrapeChartKpi(page, 2, 'revenue_addon_revenue_usd');
-    if (kpiAddonUsd) kpis.push(kpiAddonUsd);
-    await maybeDownload(2, 'revenue_addon_revenue_usd');
-
-    // 3. Add-on content revenue — Tab ② Entitlements — KPI + CSV
-    await clickTab(page, 'Entitlements');
-    const kpiAddonEnt = await scrapeChartKpi(page, 2, 'revenue_addon_entitlements');
-    if (kpiAddonEnt) kpis.push(kpiAddonEnt);
-    await maybeDownload(2, 'revenue_addon_entitlements');
-
-    // 4. Add-on content revenue by item (table, no KPI)
-    await maybeDownload(3, 'revenue_addon_items');
-  }
-
-  return { downloads, kpis };
-}
-
-export async function downloadAddonContentCsvs(
-  page: Page,
-  product: Product,
-  dateRange?: AnalyticsDateRangeInput,
-): Promise<PanelDownloadResult> {
-  const downloads: CsvDownload[] = [];
-  const kpis: ChartKpi[] = [];
-  const range = getAnalyticsDateRange(dateRange);
-  const sd = range.snapshotDate;
-  // Monthly mode: skip CSVs (see feedback_monthly_no_csv.md). Keep KPI scrapes
-  // and tab clicks since each tab carries a distinct monthly KPI value.
-  const isMonthly = range.periodDays >= 28;
-  const maybeDownload = isMonthly
-    ? async (_i: number, _label: string) => undefined
-    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
-  await openAnalyticsPanel(page, product, 'add-on-content', dateRange);
-
-  // Time series tabs — each has a KPI in the top-left that changes with tab
-  for (const tab of ['Entitlements', 'Bundles', 'First-time vs recurring', 'ARPU', 'ARPPU']) {
-    await clickTab(page, tab);
-    const kpi = await scrapeChartKpi(page, 0, `addon_kpi_${slug(tab)}`);
-    if (kpi) kpis.push(kpi);
-    await maybeDownload(0, `addon_time_series_${slug(tab)}`);
-  }
-
-  await maybeDownload(1, 'addon_entitlement_sources');
-  await maybeDownload(2, 'addon_items');
-  return { downloads, kpis };
-}
-
-export async function downloadEngagementCsvs(
-  page: Page,
-  product: Product,
-  dateRange?: AnalyticsDateRangeInput,
-): Promise<PanelDownloadResult> {
-  const downloads: CsvDownload[] = [];
-  const kpis: ChartKpi[] = [];
-  const range = getAnalyticsDateRange(dateRange);
-  const sd = range.snapshotDate;
-  // Monthly mode: skip CSVs (see feedback_monthly_no_csv.md). Keep KPI scrapes
-  // and combobox switches since each combo populates a distinct KPI value.
-  // Retention block is download-only (no KPI), so skip it entirely on monthly.
-  const isMonthly = range.periodDays >= 28;
-  const maybeDownload = isMonthly
-    ? async (_i: number, _label: string) => undefined
-    : (i: number, label: string) => downloadButton(page, i, label, downloads, sd);
-  await openAnalyticsPanel(page, product, 'user-engagement', dateRange);
-
-  // Active users — KPI + CSV
-  const kpiActiveUsers = await scrapeChartKpi(page, 0, 'engagement_kpi_active_users');
-  if (kpiActiveUsers) kpis.push(kpiActiveUsers);
-  await maybeDownload(0, 'engagement_active_users_daily');
-
-  // Growth accounting — KPI changes with each dropdown combo
-  // Each combo wrapped in try-catch so one failure doesn't lose all KPIs
-  try {
-    await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'New users');
-    const kpiNewUsers = await scrapeChartKpi(page, 1, 'engagement_kpi_growth_new_users');
-    if (kpiNewUsers) kpis.push(kpiNewUsers);
-    await maybeDownload(1, 'engagement_growth_new_users_previous_30_days');
-  } catch (e) { logger.warn(`[engagement] Growth new-users combo failed: ${e instanceof Error ? e.message : e}`); }
-
-  for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
-    try {
-      await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Retained users');
-      await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
-      const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_retained_${slug(timeframe)}`);
-      if (kpi) kpis.push(kpi);
-      await maybeDownload(1, `engagement_growth_retained_users_${slug(timeframe)}`);
-    } catch (e) { logger.warn(`[engagement] Growth retained ${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
-  }
-
-  for (const timeframe of ['Previous 7 days', 'Previous 30 days']) {
-    try {
-      await setComboboxByText(page, /New users|Retained users|Resurrected users/, 'Resurrected users');
-      await setComboboxByText(page, /Previous 7 days|Previous 30 days/, timeframe);
-      const kpi = await scrapeChartKpi(page, 1, `engagement_kpi_growth_resurrected_${slug(timeframe)}`);
-      if (kpi) kpis.push(kpi);
-      await maybeDownload(1, `engagement_growth_resurrected_users_${slug(timeframe)}`);
-    } catch (e) { logger.warn(`[engagement] Growth resurrected ${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
-  }
-
-  // Avg time per user — KPI + CSV
-  const kpiTimeUser = await scrapeChartKpi(page, 2, 'engagement_kpi_avg_time_per_user');
-  if (kpiTimeUser) kpis.push(kpiTimeUser);
-  await maybeDownload(2, 'engagement_average_time_spent_per_user');
-
-  // Avg time per session — KPI + CSV
-  const kpiTimeSession = await scrapeChartKpi(page, 3, 'engagement_kpi_avg_time_per_session');
-  if (kpiTimeSession) kpis.push(kpiTimeSession);
-  await maybeDownload(3, 'engagement_average_time_spent_per_session');
-
-  // Retention block: download-only (no KPI on these). On monthly we skip
-  // entirely so the 4 combobox cycles + waits (~30s) don't happen.
-  if (!isMonthly) {
-    // Scroll retention section into view before interacting with its comboboxes
-    const retentionHeading = page.getByText('Retention', { exact: true }).first();
-    if (await retentionHeading.count()) {
-      await humanScrollIntoView(page, retentionHeading, 'Retention section');
-    }
-
-    for (const cohort of ['Weekly', 'Monthly']) {
-      for (const timeframe of ['Seven days', 'Thirty days']) {
-        try {
-          await setComboboxByText(page, /Weekly|Monthly/, cohort);
-          await waitAfterInput(page, `retention cohort ${cohort}`);
-          await setComboboxByText(page, /Seven days|Thirty days/, timeframe);
-          await waitAfterInput(page, `retention timeframe ${timeframe}`);
-          await downloadButton(page, 4, `engagement_retention_${slug(cohort)}_${slug(timeframe)}`, downloads, sd);
-        } catch (e) { logger.warn(`[engagement] Retention ${cohort}/${timeframe} combo failed: ${e instanceof Error ? e.message : e}`); }
-      }
-    }
-  }
-
-  return { downloads, kpis };
-}
-
-/**
- * @returns true if a graphql response arrived (chart data refreshed for the
- *          new attribution); false if the 5s race timed out without one.
- *          Caller can use this signal to skip the download phase early —
- *          if no graphql arrived, the chart hasn't been repopulated for this
- *          (date, attribution) tuple and download buttons will return empty
- *          files (or trigger 30s waitForEvent timeouts). Saves ~60s/month
- *          on data-less months (e.g., HS/PD funnel pre-cutoff months,
- *          transitional 2025-11 funnel for any product).
- */
-export async function setFunnelAttribution(
-  page: Page,
-  attribution: FunnelAttribution,
-): Promise<boolean> {
-  const label = attribution === 'event surface' ? 'Event surface' : 'Last-touch surface';
-
-  // Short-circuit 2026-05-12: if the combobox is already showing the target
-  // attribution, do nothing and return true. The "true" claim here is that
-  // the chart was last refreshed by whatever step ran before this call
-  // (page.goto, or in-page date switch via setAnalyticsDateRange — both
-  // fire chart-data graphql themselves). Without this short-circuit, the
-  // existing flow below would click an already-selected combobox option
-  // (a no-op), the graphql listener would never resolve, the SIGNAL_WAIT_CAP_MS
-  // timeout would pop, chartRefreshed would come back false, and
-  // downloadFunnelCsvs would refuse to download. This was the root cause
-  // of the "0 CSVs, none with content" persist-refused failures observed on
-  // the attribution-outer / date-inner full-backfill order (smoke run
-  // 19:34, ~10 funnel weeks failed in a row).
-  try {
-    const currentCombobox = page.locator('[role=combobox]:visible')
-      .filter({ hasText: /Last-touch surface|Event surface|Attribution/i })
-      .first();
-    if (await currentCombobox.count()) {
-      const currentText = ((await currentCombobox.textContent({ timeout: 2000 })) ?? '').trim();
-      if (currentText.includes(label)) {
-        logger.info(`[analytics] funnel attribution already on ${label}; skipping combobox click (trust prior step's graphql)`);
-        return true;
-      }
-    }
-  } catch (err) {
-    // Don't fail the whole scrape on a pre-check probe. Fall through to the
-    // existing click path; if attribution is already set there, that path
-    // will return false and downloadFunnelCsvs will skip — same behavior as
-    // before this short-circuit was added.
-    logger.warn(`[analytics] funnel attribution pre-check threw, falling through: ${err instanceof Error ? err.message : err}`);
-  }
-
-  // Bug fixed 2026-04-30: this used to only call setComboboxByText, which
-  // returns after a 1.5s wait — not enough for the chart's per-attribution
-  // graphql query to land. Hitting Download then captured the previous
-  // attribution's stale chart state, so for ~13 PD/DF weeks the last-touch
-  // CSVs cycled through 4 cached snapshots regardless of the active week.
-  // Mirror the date-range switch's settle pattern: arm a graphql listener
-  // BEFORE the combobox change, await it (capped) after the click, then
-  // wait for networkidle + a generous post-toggle pause.
-  let graphqlArrived = false;
-  const waitForGql = page.waitForResponse(
-    response => response.url().includes('graphql'),
-    { timeout: env.SCRAPER_TIMEOUT_MS },
-  ).then(() => { graphqlArrived = true; }).catch((err) => {
-    logger.warn(`[analytics] graphql response did not arrive after attribution → ${label}: ${err instanceof Error ? err.message : err}`);
-  });
-
-  await setComboboxByText(page, /Last-touch surface|Event surface|Attribution/i, label);
-
-  // Cap the graphql wait — if the combobox change was a no-op (page already
-  // on this attribution), no request fires and we'd otherwise hang for the
-  // full SCRAPER_TIMEOUT.
-  await Promise.race([
-    waitForGql,
-    new Promise<void>(resolve => setTimeout(resolve, SIGNAL_WAIT_CAP_MS)),
-  ]);
-  await page.waitForLoadState('networkidle').catch((err) => {
-    logger.warn(`[analytics] networkidle did not fire after attribution → ${label}: ${err instanceof Error ? err.message : err}`);
-  });
-  // setComboboxByText was input → enforce input-gap before next click (download).
-  await waitAfterInput(page, `attribution → ${label}`);
-  return graphqlArrived;
-}
 
 export async function clickTab(page: Page, name: string): Promise<boolean> {
   const tab = page.getByRole('tab', { name, exact: true }).first();
@@ -1078,14 +617,14 @@ function parseKpiNumeric(text: string): number | undefined {
   return undefined;
 }
 
-async function downloadAllVisible(page: Page, prefix: string, downloads: CsvDownload[], snapshotDate?: string): Promise<void> {
+export async function downloadAllVisible(page: Page, prefix: string, downloads: CsvDownload[], snapshotDate?: string): Promise<void> {
   const count = await page.locator('[role=button]:has-text("Download CSV")').count();
   for (let index = 0; index < count; index += 1) {
     await downloadButton(page, index, `${prefix}_${index + 1}`, downloads, snapshotDate);
   }
 }
 
-async function downloadButton(page: Page, index: number, label: string, downloads: CsvDownload[], snapshotDate?: string): Promise<void> {
+export async function downloadButton(page: Page, index: number, label: string, downloads: CsvDownload[], snapshotDate?: string): Promise<void> {
   try {
     assertNotCoolingDown();
     const button = page.locator('[role=button]:has-text("Download CSV")').nth(index);
@@ -1134,7 +673,7 @@ function sanitizeFilename(filename: string): string {
   return filename.replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-function slug(value: string): string {
+export function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 }
 
@@ -1355,51 +894,17 @@ function calendarDayNames(date: Date): string[] {
   return Array.from(new Set([enGb, enUs, zh]));
 }
 
-function isCurrentAnalyticsPanel(currentUrl: string, productId: string, panel: PanelPath): boolean {
-  try {
-    const url = new URL(currentUrl);
-    const pathname = decodeURIComponent(url.pathname).replace(/\/+$/, '');
-    const basePath = `/horizon/manage/applications/${productId}/analytics`;
-    if (panel === 'overview') {
-      return pathname === basePath;
-    }
-    return pathname === `${basePath}/${panel}`;
-  } catch {
-    return false;
-  }
-}
+// isCurrentAnalyticsPanel, addDays, formatDate, parseLocalDate, diffDays
+// moved to @meta/urls. Imported at top of file; addDays/formatDate/parseLocalDate
+// also re-exported for backward compat. isCurrentAnalyticsDateRange removed
+// 2026-05-22 — URL date params no longer carry truth (see openAnalyticsPanel).
 
-function isCurrentAnalyticsDateRange(currentUrl: string, range: AnalyticsDateRange): boolean {
-  try {
-    const url = new URL(currentUrl);
-    return url.searchParams.get('start') === range.startDate
-      && url.searchParams.get('end') === range.endExclusiveDate;
-  } catch {
-    return false;
-  }
-}
-
-export function addDays(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-
-export function formatDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-export function parseLocalDate(value: string): Date | null {
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return formatDate(date) === value ? date : null;
-}
-
-function diffDays(start: Date, end: Date): number {
-  const dayMs = 24 * 60 * 60 * 1000;
-  return Math.round((end.getTime() - start.getTime()) / dayMs);
-}
+// ── Collector backward-compat re-exports ────────────────────────────────────
+// The 4 panel collector flows (funnel/revenue/addon/engagement) moved to
+// src/collectors/ in 2026-05-21 to make the middle-layer split explicit.
+// New code should import directly from `@collectors/*`. Existing imports of
+// `@scraper/analyticsCsvClient` continue to work via the re-exports below.
+export { downloadFunnelCsvs, setFunnelAttribution, type FunnelAttribution } from '@collectors/funnel';
+export { downloadRevenueCsvs } from '@collectors/revenue';
+export { downloadAddonContentCsvs } from '@collectors/addon';
+export { downloadEngagementCsvs } from '@collectors/engagement';

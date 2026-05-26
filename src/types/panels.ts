@@ -16,6 +16,10 @@ export interface PanelKpi {
 
 export type ProductType = 'free_iap' | 'paid' | 'free_referral';
 
+export interface ScraperFlags {
+  skip_addon_content?: boolean;
+}
+
 export interface Product {
   id: string; // Meta App ID
   name: string;
@@ -25,6 +29,7 @@ export interface Product {
   build_version?: string;
   category?: string;
   organization?: string;
+  scraper_flags?: ScraperFlags | null;
   created_at: string;
   updated_at: string;
 }
@@ -193,18 +198,30 @@ export interface PanelRevenue {
   product_id: string;
   snapshot_date: string;
   period_days: number;
+  // ── Unambiguous scalars (2026-05-22 spec) ──────────────────────────────
+  gross_revenue?: number;       // = app_sales + addon_revenue (未扣退款)
+  net_revenue?: number;         // = gross_revenue - total_refunds (Meta KPI 口径)
+  app_sales_revenue?: number;   // 本体销售收入 gross (paid only)
+  addon_revenue?: number;       // 内购销售收入 gross
+  app_refunds?: number;         // 本体退款 USD (paid only)
+  addon_refunds?: number;       // 内购退款 USD
+  total_refunds?: number;       // = app_refunds + addon_refunds
+  app_entitlements?: number;    // 本体授权合计 = copies_sold + key_entitlements (paid only)
+  copies_sold?: number;         // 本体售卖数 (paid only)
+  key_entitlements?: number;    // key 授权 (reason != 'Copies sold')
+  addon_entitlements?: number;  // 内购授权数
+  // ── Deprecated mirrors (kept for backward compat; same values as above) ──
+  /** @deprecated use `gross_revenue` */
   total_revenue?: number;
-  addon_revenue?: number;
-  app_sales_revenue?: number;
+  /** @deprecated use `addon_entitlements` */
   total_entitlements?: number;
+  // ── Time series ──
   ts_total_revenue?: RevenueTimeSeries[];
   ts_entitlement_grants?: EntitlementGrantTimeSeries[];
   ts_addon_revenue?: AddonRevenueTimeSeries[];
   ts_addon_entitlements?: TimeSeriesPoint[];
   addon_items?: AddonItem[];
-  total_refunds?: number;
   ts_refunds?: TimeSeriesPoint[];
-  // Paid product fields
   ts_app_sales_revenue?: TimeSeriesPoint[];
   ts_copies_sold?: TimeSeriesPoint[];
   ts_refunds_by_reason?: RefundByReason[];

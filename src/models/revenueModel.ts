@@ -6,11 +6,22 @@ function serialize(input: Partial<PanelRevenueInput>): Record<string, any> {
     ...input,
     // Scalar columns default to null when monthly mode (CSV-derived) doesn't
     // populate them. better-sqlite3 named params reject `undefined`.
-    total_revenue: input.total_revenue ?? null,
-    addon_revenue: input.addon_revenue ?? null,
-    total_entitlements: input.total_entitlements ?? null,
-    total_refunds: input.total_refunds ?? null,
+    // ── New unambiguous fields (2026-05-22 spec) ──
+    gross_revenue: input.gross_revenue ?? null,
+    net_revenue: input.net_revenue ?? null,
     app_sales_revenue: input.app_sales_revenue ?? null,
+    addon_revenue: input.addon_revenue ?? null,
+    app_refunds: input.app_refunds ?? null,
+    addon_refunds: input.addon_refunds ?? null,
+    total_refunds: input.total_refunds ?? null,
+    app_entitlements: input.app_entitlements ?? null,
+    copies_sold: input.copies_sold ?? null,
+    key_entitlements: input.key_entitlements ?? null,
+    addon_entitlements: input.addon_entitlements ?? null,
+    // ── Backward-compat mirrors (deprecated) ──
+    total_revenue: input.total_revenue ?? input.gross_revenue ?? null,
+    total_entitlements: input.total_entitlements ?? input.addon_entitlements ?? null,
+    // ── JSON time series ──
     ts_total_revenue: input.ts_total_revenue ? JSON.stringify(input.ts_total_revenue) : null,
     ts_entitlement_grants: input.ts_entitlement_grants ? JSON.stringify(input.ts_entitlement_grants) : null,
     ts_addon_revenue: input.ts_addon_revenue ? JSON.stringify(input.ts_addon_revenue) : null,
@@ -67,25 +78,39 @@ export const RevenueModel = {
     getDb().prepare(`
       INSERT INTO panel_revenue (
         product_id, snapshot_date, period_days,
-        total_revenue, addon_revenue, app_sales_revenue, total_entitlements, total_refunds,
+        gross_revenue, net_revenue, app_sales_revenue, addon_revenue,
+        app_refunds, addon_refunds, total_refunds,
+        app_entitlements, copies_sold, key_entitlements, addon_entitlements,
+        total_revenue, total_entitlements,
         ts_total_revenue, ts_entitlement_grants, ts_addon_revenue, ts_addon_entitlements,
         addon_items, ts_refunds,
         ts_app_sales_revenue, ts_copies_sold, ts_refunds_by_reason,
         kpis, run_id
       ) VALUES (
         @product_id, @snapshot_date, @period_days,
-        @total_revenue, @addon_revenue, @app_sales_revenue, @total_entitlements, @total_refunds,
+        @gross_revenue, @net_revenue, @app_sales_revenue, @addon_revenue,
+        @app_refunds, @addon_refunds, @total_refunds,
+        @app_entitlements, @copies_sold, @key_entitlements, @addon_entitlements,
+        @total_revenue, @total_entitlements,
         @ts_total_revenue, @ts_entitlement_grants, @ts_addon_revenue, @ts_addon_entitlements,
         @addon_items, @ts_refunds,
         @ts_app_sales_revenue, @ts_copies_sold, @ts_refunds_by_reason,
         @kpis, @run_id
       )
       ON CONFLICT(product_id, snapshot_date, period_days) DO UPDATE SET
-        total_revenue=excluded.total_revenue,
-        addon_revenue=excluded.addon_revenue,
+        gross_revenue=excluded.gross_revenue,
+        net_revenue=excluded.net_revenue,
         app_sales_revenue=excluded.app_sales_revenue,
-        total_entitlements=excluded.total_entitlements,
+        addon_revenue=excluded.addon_revenue,
+        app_refunds=excluded.app_refunds,
+        addon_refunds=excluded.addon_refunds,
         total_refunds=excluded.total_refunds,
+        app_entitlements=excluded.app_entitlements,
+        copies_sold=excluded.copies_sold,
+        key_entitlements=excluded.key_entitlements,
+        addon_entitlements=excluded.addon_entitlements,
+        total_revenue=excluded.total_revenue,
+        total_entitlements=excluded.total_entitlements,
         ts_total_revenue=excluded.ts_total_revenue,
         ts_entitlement_grants=excluded.ts_entitlement_grants,
         ts_addon_revenue=excluded.ts_addon_revenue,

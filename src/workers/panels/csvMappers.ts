@@ -103,30 +103,90 @@ export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
   // aggregated CSVs that don't fit our per-day schema; KPIs come from DOM).
   // Short-circuit to avoid emitting 9 "expected CSV ... not found" warnings.
   if (downloads.length === 0) return {};
+
+  // Source of truth for per-day income & refund split by component:
+  //   revenue_total_revenue has 1-4 rows per day, one per Revenue type:
+  //     - "App sales"                  → app_sales_revenue (gross income)
+  //     - "Add-on content purchases"   → addon_revenue (gross income)
+  //     - "App sales refunds"          → app_refunds (Refunds USD column)
+  //     - "Add-on content refunds"     → addon_refunds (Refunds USD column)
+  //   Rows only appear when the day has data of that type. Missing → 0.
   const totalRevenue = rows(downloads, 'revenue_total_revenue', ['Date', 'Revenue (USD)']);
   const entitlements = rows(downloads, 'revenue_app_entitlements', ['Date', 'Entitlement Grant Count']);
   const addonRevenue = rows(downloads, 'revenue_addon_revenue_usd', ['Date', 'Revenue (USD)']);
   const addonEntitlements = rows(downloads, 'revenue_addon_entitlements');
-  const addonItems = rows(downloads, 'revenue_addon_items');
-
-  // Paid product CSVs (empty arrays for free_iap products)
+  // Optional CSVs (paid-only): app_sales_revenue and copies_sold time series.
   const appSalesRevenue = rows(downloads, 'revenue_app_sales_revenue');
   const copiesSold = rows(downloads, 'revenue_copies_sold');
-  const refunds = rows(downloads, 'revenue_refunds');
-  const refundsByReason = rows(downloads, 'revenue_refunds_by_reason');
+  // ── Content-aware demux for the 2 pie CSVs ──
+  // Meta's monthly revenue page uses a DIFFERENT button order than the weekly
+  // page (and the order has changed at least once over time — Dec 2025 vs
+  // Apr 2026 snapshots show different mislabel patterns). Looking up by label
+  // alone is unreliable. Instead, identify these two by their unmistakable
+  // header signatures:
+  //   - addon_items pie       : "Add-on content item,Revenue (USD)"     (2 cols, no Date)
+  //   - refunds_by_reason pie : "Refund reason,Revenue Lost (USD)"      (2 cols, no Date)
+  // This makes us correct regardless of which button index they live under.
+  const addonItems = findByHeader(downloads, ['Add-on content item', 'Revenue (USD)'], ['Date']);
+  const refundsByReason = findByHeader(downloads, ['Refund reason', 'Revenue Lost'], ['Date']);
+
+  // Walk totalRevenue once, classify each row by Revenue type, accumulate
+  // the 4 income/refund components.
+  let appSalesGross = 0, addonGross = 0, appRefunds = 0, addonRefunds = 0;
+  for (const row of totalRevenue) {
+    const type = (row['Revenue type'] ?? '').toLowerCase();
+    const revUsd = parseMoney(row['Revenue (USD)']) ?? 0;
+    const refUsd = Math.abs(parseMoney(row['Refunds (USD)']) ?? 0);
+    if (type === 'app sales')                       appSalesGross += revUsd;
+    else if (type === 'add-on content purchases')   addonGross    += revUsd;
+    else if (type === 'app sales refunds')          appRefunds    += refUsd;
+    else if (type === 'add-on content refunds')     addonRefunds  += refUsd;
+  }
+  const grossRevenue = appSalesGross + addonGross;
+  const totalRefunds = appRefunds + addonRefunds;
+  const netRevenue   = grossRevenue - totalRefunds;
+
+  // app_entitlements CSV is grouped by Grant reason. "Copies sold" maps to
+  // copies_sold (= app purchases that converted to entitlement); any other
+  // reason (Promotional / Developer grant / etc) lumps into key_entitlements.
+  let copiesSoldEnt = 0, keyEnt = 0;
+  for (const row of entitlements) {
+    const cnt = parseInteger(row['Entitlement Grant Count']) ?? 0;
+    if ((row['Grant reason'] ?? '').toLowerCase() === 'copies sold') copiesSoldEnt += cnt;
+    else keyEnt += cnt;
+  }
+  const appEnt = copiesSoldEnt + keyEnt;
+  // app sales CSV (paid only) gives a daily copies-sold timeseries; sum if present.
+  const copiesSoldTotal = copiesSold.length
+    ? sumInteger(copiesSold, 'Copies sold') || sumInteger(copiesSold, 'Copies') || copiesSoldEnt
+    : copiesSoldEnt;
 
   const result: PanelRawData = {
-    total_revenue: sumMoney(totalRevenue, 'Revenue (USD)'),
-    total_refunds: sumMoney(totalRevenue, 'Refunds (USD)'),
-    addon_revenue: sumMoney(addonRevenue, 'Revenue (USD)'),
-    total_entitlements: sumInteger(addonRevenue, 'Entitlements'),
+    // ── New unambiguous scalars (2026-05-22 spec) ──
+    gross_revenue: grossRevenue,
+    net_revenue: netRevenue,
+    app_refunds: appRefunds,
+    addon_refunds: addonRefunds,
+    app_entitlements: appEnt,
+    key_entitlements: keyEnt,
+    copies_sold: copiesSoldTotal,
+    addon_entitlements: sumInteger(addonRevenue, 'Entitlements'),
+    // ── Existing scalars (preserved meaning, not renamed yet) ──
+    addon_revenue: addonGross,
+    total_refunds: totalRefunds,
+    // ── Backward-compat mirrors (old field names; populated identically to
+    //    the new ones so any unmigrated consumer keeps working) ──
+    total_revenue: grossRevenue,            // = gross_revenue
+    total_entitlements: sumInteger(addonRevenue, 'Entitlements'),  // = addon_entitlements
+    // ── Time series ──
     ts_total_revenue: totalRevenue.map(row => {
-      const isRefund = row['Revenue type']?.toLowerCase().includes('refund');
+      const isRefund = (row['Revenue type'] ?? '').toLowerCase().includes('refund');
       return {
         date: row.Date,
         type: isRefund ? 'refunds' : 'purchases',
+        component: (row['Revenue type'] ?? '').toLowerCase().includes('add-on') ? 'addon' : 'app',
         revenue: isRefund
-          ? parseMoney(row['Refunds (USD)']) ?? 0
+          ? Math.abs(parseMoney(row['Refunds (USD)']) ?? 0)
           : parseMoney(row['Revenue (USD)']) ?? 0,
       };
     }),
@@ -144,21 +204,26 @@ export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
       date: row.Date,
       value: parseInteger(row.Entitlements) ?? 0,
     })),
+    // addon_items CSV ONLY has [Add-on content item, Revenue (USD)] — the
+    // earlier mapping of `entitlements` and `first_time` was a phantom
+    // (those columns don't exist in the source CSV).
     addon_items: addonItems.map(row => ({
       item: row['Add-on content item'],
       revenue: parseMoney(row['Revenue (USD)']) ?? 0,
-      entitlements: parseInteger(row.Entitlements) ?? undefined,
-      first_time: parseInteger(row['First time entitlements']) ?? undefined,
     })),
   };
 
-  // Paid product fields
+  // Paid product extras: app_sales_revenue scalar + ts (gross)
   if (appSalesRevenue.length) {
-    result.app_sales_revenue = sumMoney(appSalesRevenue, 'Revenue (USD)');
+    result.app_sales_revenue = appSalesGross;
     result.ts_app_sales_revenue = appSalesRevenue.map(row => ({
       date: row.Date,
       value: parseMoney(row['Revenue (USD)']) ?? 0,
     }));
+  } else if (appSalesGross) {
+    // Paid product but no separate app_sales CSV (older weeks) — still
+    // record the scalar so net_revenue math is consistent.
+    result.app_sales_revenue = appSalesGross;
   }
   if (copiesSold.length) {
     result.ts_copies_sold = copiesSold.map(row => ({
@@ -166,13 +231,27 @@ export function mapRevenueCsv(downloads: CsvDownload[]): PanelRawData {
       value: parseInteger(row['Copies sold'] ?? row['Copies']) ?? 0,
     }));
   }
-  if (refunds.length) {
-    result.total_refunds = sumMoney(refunds, 'Refunds (USD)') || result.total_refunds;
-    result.ts_refunds = refunds.map(row => ({
-      date: row.Date,
-      value: parseMoney(row['Refunds (USD)']) ?? 0,
-    }));
+  // Refunds time series: build per-day app/addon from totalRevenue (single
+  // source of truth), no longer dependent on the optional revenue_refunds CSV.
+  const refByDate = new Map<string, { app: number; addon: number }>();
+  for (const row of totalRevenue) {
+    const type = (row['Revenue type'] ?? '').toLowerCase();
+    if (!type.includes('refund')) continue;
+    const d = row.Date;
+    const v = Math.abs(parseMoney(row['Refunds (USD)']) ?? 0);
+    if (!refByDate.has(d)) refByDate.set(d, { app: 0, addon: 0 });
+    const e = refByDate.get(d)!;
+    if (type.includes('add-on')) e.addon += v;
+    else e.app += v;
   }
+  if (refByDate.size) {
+    result.ts_refunds = Array.from(refByDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, v]) => ({ date, value: v.app + v.addon, app: v.app, addon: v.addon }));
+  }
+  // refunds_by_reason CSV has [Refund reason, Revenue Lost (USD)] only —
+  // NO Date column. Stash as a flat list; aggregation across weeks happens
+  // at read time (sum by reason).
   if (refundsByReason.length) {
     result.ts_refunds_by_reason = refundsByReason.map(row => ({
       reason: row['Refund reason'] ?? row.Reason ?? '',
@@ -309,6 +388,37 @@ function rows(downloads: CsvDownload[], label: string, requiredColumns?: string[
     }
   }
   return parsed;
+}
+
+/**
+ * Find a CSV download by inspecting the first-row header columns instead of
+ * trusting the saved label. Returns parsed rows or [].
+ *
+ * Use this for content whose source CSV may live under different labels
+ * across weekly vs monthly scrapes (e.g., Meta's monthly revenue page reorders
+ * the Download CSV buttons; the addon_items pie data has shown up under
+ * `revenue_addon_revenue_usd` in some months and the legit `revenue_addon_items`
+ * label in others). The header signature is stable across those.
+ *
+ * `requiredCols` — substrings that must all appear in the header line.
+ * `excludedCols` — substrings that must NOT appear (e.g., 'Date' to filter
+ *                  out per-day variants of the same column names).
+ */
+function findByHeader(
+  downloads: CsvDownload[],
+  requiredCols: string[],
+  excludedCols: string[] = [],
+): Record<string, string>[] {
+  for (const dl of downloads) {
+    const firstLine = (dl.content || '').split(/\r?\n/)[0] || '';
+    const lower = firstLine.toLowerCase();
+    const reqOk = requiredCols.every(c => lower.includes(c.toLowerCase()));
+    const exOk  = excludedCols.every(c => !lower.includes(c.toLowerCase()));
+    if (reqOk && exOk) {
+      return parseCsv(dl.content);
+    }
+  }
+  return [];
 }
 
 function firstRow(downloads: CsvDownload[], label: string) {

@@ -7,8 +7,9 @@ import { SchedulerTaskModel, type SchedulerTask } from '@models/schedulerTaskMod
 import { ProductModel } from '@models/productModel';
 import { RateLimitError } from '@scraper/rateLimit';
 import { getCooldownState } from '@scraper/pacing';
-import { addDays, formatDate } from '@scraper/analyticsCsvClient';
+import { addDays, formatDate, parseLocalDate } from '@scraper/analyticsCsvClient';
 import type { FunnelAttribution } from '@scraper/analyticsCsvClient';
+import { getDb } from '@config/database';
 
 const BACKFILL_QUEUE_PATH = process.env.BACKFILL_QUEUE_PATH
   ?? path.resolve(process.cwd(), 'data/backfill_queue.json');
@@ -93,11 +94,34 @@ function preflightSkip(): { reason: string; status: string } | null {
   return null;
 }
 
-// ── Weekly collection (legacy entry; latest complete natural week) ───────────
+// ── Weekly collection helpers ─────────────────────────────────────────────────
+
+/**
+ * Count how many products already have overview data in DB for a given
+ * snapshot_date (= week's Sunday). Used to distinguish "no data on Meta yet"
+ * from "data already written in a previous run".
+ */
+function countProductsWithOverviewForWeek(snapshotDate: string): number {
+  const db = getDb();
+  const row = db.prepare(
+    'SELECT COUNT(DISTINCT product_id) AS cnt FROM panel_overview WHERE snapshot_date = ? AND period_days = 7'
+  ).get(snapshotDate) as { cnt: number };
+  return row?.cnt ?? 0;
+}
+
+// ── Weekly collection (latest complete natural week, with prior-week fallback) ─
 
 /**
  * Run a collection for the most recent complete natural week.
  * E.g. if today is Mon May 11, collects Mon May 4 – Sun May 10.
+ *
+ * Fallback behaviour: if Meta hasn't published data for the target week yet
+ * (all products return 0 successful panels AND the week isn't already in the
+ * DB), automatically retries with the prior week. The prior week's data is
+ * almost certainly already in the DB, so the scraper will skip writing (UNIQUE
+ * constraint) and we surface a "duplicate data" notice in the run detail. This
+ * avoids surfacing a no-data result as an error — platform update lag is not a
+ * crawler bug.
  */
 export async function runWeeklyCollection(): Promise<{ status: string; detail?: string }> {
   const skip = preflightSkip();
@@ -109,7 +133,8 @@ export async function runWeeklyCollection(): Promise<{ status: string; detail?: 
 
   running = true;
   const startedAt = new Date().toISOString();
-  logger.info('[scheduler:weekly] Incremental collection started (latest complete week)');
+  const primaryRange = lastCompletedWeekRange();
+  logger.info(`[scheduler:weekly] Incremental collection started for ${primaryRange.startDate}..${primaryRange.endDate}`);
 
   try {
     // 2026-05-09: dropped the in-call retry. Previous version retried up to
@@ -126,8 +151,54 @@ export async function runWeeklyCollection(): Promise<{ status: string; detail?: 
       panelsOk: r.panels.filter(p => p.success).length,
       panelsTotal: r.panels.length,
     }));
+    const totalOk = summary.reduce((s, r) => s + r.panelsOk, 0);
     const allOk = summary.every(s => s.status === 'success');
     const detail = summary.map(s => `${s.productId}: ${s.panelsOk}/${s.panelsTotal} panels`).join('; ');
+
+    // ── Prior-week fallback ───────────────────────────────────────────────────
+    // Trigger when: every product got 0 successful panels AND the target week
+    // doesn't exist in DB yet. This pattern means Meta hasn't published the
+    // week's analytics yet (platform update lag), not a crawler error.
+    if (totalOk === 0 && countProductsWithOverviewForWeek(primaryRange.endDate) === 0) {
+      const priorEnd = addDays(parseLocalDate(primaryRange.endDate)!, -7);
+      const priorStart = addDays(parseLocalDate(primaryRange.startDate)!, -7);
+      const fallbackRange = { startDate: formatDate(priorStart), endDate: formatDate(priorEnd) };
+
+      const alreadyInDb = countProductsWithOverviewForWeek(fallbackRange.endDate);
+      const duplicateNote = alreadyInDb > 0
+        ? `prior-week data already in DB (${alreadyInDb} products) — no new rows will be written`
+        : 'fetching prior-week data';
+
+      logger.warn(
+        `[scheduler:weekly] ${primaryRange.startDate}..${primaryRange.endDate} returned no data ` +
+        `(platform update lag) — falling back to prior week ${fallbackRange.startDate}..${fallbackRange.endDate}. ` +
+        duplicateNote,
+      );
+
+      const products = ProductModel.findAll();
+      const fallbackResults = await ScrapingWorker.run({
+        productIds: products.map(p => p.id),
+        productDateRanges: products.map(p => ({
+          productId: p.id,
+          dateRanges: [fallbackRange],
+        })),
+      });
+
+      const fbSummary = fallbackResults.map(r => ({
+        productId: r.productId,
+        panelsOk: r.panels.filter(p => p.success).length,
+        panelsTotal: r.panels.length,
+      }));
+      const fbDetail =
+        `[prior-week fallback ${fallbackRange.startDate}..${fallbackRange.endDate}: ${duplicateNote}] ` +
+        fbSummary.map(s => `${s.productId}: ${s.panelsOk}/${s.panelsTotal} panels`).join('; ');
+
+      lastRun = { at: startedAt, status: 'partial', detail: fbDetail };
+      logger.info(`[scheduler:weekly] Fallback finished — ${fbDetail}`);
+      return lastRun;
+    }
+    // ─────────────────────────────────────────────────────────────────────────
+
     lastRun = { at: startedAt, status: allOk ? 'success' : 'partial', detail };
     logger.info(`[scheduler:weekly] Collection finished: ${lastRun.status} — ${detail}`);
     return lastRun;

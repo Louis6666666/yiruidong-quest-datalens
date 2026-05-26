@@ -20,6 +20,12 @@
       "@routes/*": ["src/routes/*"],
       "@services/*": ["src/services/*"],
       "@scraper/*": ["src/scraper/*"],
+      "@meta/*": ["src/meta/*"],
+      "@products/*": ["src/products/*"],
+      "@collectors/*": ["src/collectors/*"],
+      "@weekly/*": ["src/weekly/*"],
+      "@monthly/*": ["src/monthly/*"],
+      "@lifecycle/*": ["src/lifecycle/*"],
       "@workers/*": ["src/workers/*"],
       "@workers": ["src/workers"]
     }

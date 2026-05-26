@@ -225,7 +225,15 @@ export const ScrapingWorker = {
           // navigate, and let the next page settle. Skip the wait before the
           // first product (the run itself is already a fresh user action).
           if (i > 0) {
-            assertNotCoolingDown();
+            try {
+              assertNotCoolingDown();
+            } catch (err) {
+              if (err instanceof RateLimitError) {
+                logger.warn(`ScrapingWorker: cooldown active after ${products[i - 1].name ?? products[i - 1].id}; halting remaining ${products.length - i} products`);
+                break;
+              }
+              throw err;
+            }
             if (!options.skipInterTaskHumanPause) {
               await humanPause('product', `→ ${product.name ?? product.id}`);
             }
@@ -270,9 +278,14 @@ export const ScrapingWorker = {
     logger.info(`[${productId}] Collection run ${run.id} started (${scrapers.length} panels)`);
 
     // Filter out panels that don't apply to this product type — see productPanelMatrix.ts.
+    // Also skip panels flagged in product.scraper_flags (per-product behavioral overrides).
     const applicableScrapers = scrapers.filter(s => {
       if (!isPanelAllowed(product.product_type, s.name)) {
         logger.info(`[${productId}] Skipping ${s.name} panel (not allowed for product_type=${product.product_type})`);
+        return false;
+      }
+      if (s.name === 'addon_content' && product.scraper_flags?.skip_addon_content) {
+        logger.info(`[${productId}] Skipping addon_content panel (scraper_flags.skip_addon_content=true)`);
         return false;
       }
       return true;
@@ -329,17 +342,22 @@ export const ScrapingWorker = {
         panelResults.push(...results);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        logger.error(`[${productId}] Panel ${scraper.name} failed`, { msg });
-        await pauseOnErrorIfEnabled({
-          reason: 'panel scrape failed (weekly path)',
-          productId,
-          productName: product.name,
-          panel: scraper.name,
-          startDate: options.dateRange?.startDate,
-          endDate: options.dateRange?.endDate,
-          errorMessage: msg,
-          pageUrl: page.url(),
-        });
+        const isPageUnavail = err instanceof PageUnavailableError;
+        if (isPageUnavail) {
+          logger.warn(`[${productId}] Panel ${scraper.name} fast-failed: ${msg}`);
+        } else {
+          logger.error(`[${productId}] Panel ${scraper.name} failed`, { msg });
+          await pauseOnErrorIfEnabled({
+            reason: 'panel scrape failed',
+            productId,
+            productName: product.name,
+            panel: scraper.name,
+            startDate: options.dateRange?.startDate,
+            endDate: options.dateRange?.endDate,
+            errorMessage: msg,
+            pageUrl: page.url(),
+          });
+        }
         panelResults.push({
           panel: scraper.name,
           success: false,
@@ -406,6 +424,10 @@ export const ScrapingWorker = {
     const applicableScrapers = scrapers.filter(s => {
       if (!isPanelAllowed(product.product_type, s.name)) {
         logger.info(`[${productId}] Skipping ${s.name} panel (not allowed for product_type=${product.product_type})`);
+        return false;
+      }
+      if (s.name === 'addon_content' && product.scraper_flags?.skip_addon_content) {
+        logger.info(`[${productId}] Skipping addon_content panel (scraper_flags.skip_addon_content=true)`);
         return false;
       }
       return true;
@@ -816,8 +838,22 @@ export const ScrapingWorker = {
       ? options.funnelAttributions
       : ['last-touch surface', 'event surface'];
 
-    const { snapshotDate } = getAnalyticsDateRange(options.dateRange);
+    const range = getAnalyticsDateRange(options.dateRange);
+    const { snapshotDate } = range;
+    const isMonthly = range.periodDays >= 28;
     const attributions = requested.filter(attr => {
+      // Monthly: last-touch attribution is deferred per operator policy until
+      // Meta backfills monthly last-touch (memory `feedback_monthly_no_csv`).
+      // Skip at the orchestrator level so the partial count is honest — the
+      // collector also early-returns empty on this combination. Synced from
+      // src/weekly/orchestrator.ts on 2026-05-21.
+      if (isMonthly && attr === 'last-touch surface') {
+        logger.info('Skipping last-touch funnel scrape — monthly policy', {
+          productId: product.id,
+          snapshotDate,
+        });
+        return false;
+      }
       if (attr === 'last-touch surface' && snapshotDate < LAST_TOUCH_DATA_AVAILABLE_FROM) {
         logger.info('Skipping last-touch funnel scrape — pre-cutoff week', {
           productId: product.id,

@@ -13,6 +13,7 @@ import { RevenueModel } from '@models/revenueModel';
 import { AddonContentModel } from '@models/addonContentModel';
 import { EngagementModel } from '@models/engagementModel';
 import { RawDownloadModel } from '@models/rawDownloadModel';
+import { promotePanel } from './promoter';
 import type { PanelScrapeResult } from './types';
 import type { PanelName } from '../types/panels';
 
@@ -107,6 +108,15 @@ export function persistPanelData(result: PanelScrapeResult, runId: string): Pers
     }
 
     logger.info(`Persisted ${result.panel} data for product ${result.data.product_id}`);
+
+    // Promote to shadow layer immediately after panel write.
+    promotePanel(
+      result.panel,
+      result.data.product_id,
+      result.data.snapshot_date,
+      result.data.period_days ?? 7,
+      (result.data as any).attribution,
+    );
     return { panel: result.panel, success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -7,6 +7,12 @@
       "@routes/*": ["dist/routes/*"],
       "@services/*": ["dist/services/*"],
       "@scraper/*": ["dist/scraper/*"],
+      "@meta/*": ["dist/meta/*"],
+      "@products/*": ["dist/products/*"],
+      "@collectors/*": ["dist/collectors/*"],
+      "@weekly/*": ["dist/weekly/*"],
+      "@monthly/*": ["dist/monthly/*"],
+      "@lifecycle/*": ["dist/lifecycle/*"],
       "@workers/*": ["dist/workers/*"],
       "@workers": ["dist/workers"]
     }

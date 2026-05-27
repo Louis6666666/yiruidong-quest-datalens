@@ -17,10 +17,15 @@ import { logger } from '@config/logger';
 async function main(): Promise<void> {
   // The dev server registers scrapers at boot; standalone scripts must too.
   registerAllScrapers();
-  logger.info('[trigger-latest-week] starting ScrapingWorker.run({}) — default = latest natural week × all products');
+  // Optional subset for parallel-probe tests: PRODUCT_ID=a,b runs only those products.
+  const productIds = process.env.PRODUCT_ID
+    ? process.env.PRODUCT_ID.split(',').map(s => s.trim()).filter(Boolean)
+    : undefined;
+  const scope = productIds ? `productIds=[${productIds.join(',')}]` : 'all products';
+  logger.info(`[trigger-latest-week] starting ScrapingWorker.run — latest natural week × ${scope}`);
   const start = Date.now();
   try {
-    const results = await ScrapingWorker.run({});
+    const results = await ScrapingWorker.run({ productIds });
     const elapsed = ((Date.now() - start) / 1000).toFixed(1);
     logger.info(`[trigger-latest-week] complete in ${elapsed}s — ${results.length} products processed`);
     for (const r of results) {

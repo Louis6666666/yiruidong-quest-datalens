@@ -41,6 +41,24 @@ export interface PanelProfile {
   unavailable?: boolean;
 }
 
+/**
+ * Revenue panel component-level constraints (operator 2026-05-26).
+ * Per-day cutoffs WITHIN the revenue panel that distinguish when each
+ * income-stream first generated data. The revenue panel page may have been
+ * "available" earlier (firstSnapshot above), but the app_sales rows or
+ * addon-content rows in revenue_total_revenue.csv only start populating from
+ * these dates. Used by frontend rendering (skip pre-start gaps from "missing
+ * data" alarms) and by scraper strategy (no point backfilling addon for
+ * weeks before addonFirstDate).
+ *
+ * `null` (vs undefined) means "permanently absent for this product"
+ * (e.g., HN never has addon). Undefined means "unknown floor".
+ */
+export interface RevenuePanelProfile extends PanelProfile {
+  appSalesFirstDate?: string | null;  // YYYY-MM-DD daily floor
+  addonFirstDate?:    string | null;
+}
+
 export interface FunnelAttributionProfile {
   /**
    * Per-attribution earliest snapshot. If undefined and the parent funnel
@@ -67,7 +85,7 @@ export interface ProductProfile {
   type: ProductType;
   panels: {
     overview: PanelProfile;
-    revenue: PanelProfile;
+    revenue: RevenuePanelProfile;
     addon: PanelProfile;
     engagement: PanelProfile;
     funnel: FunnelPanelProfile;

@@ -6,7 +6,13 @@ export const boxingFitness: ProductProfile = {
   type: 'paid',
   panels: {
     overview:   { firstSnapshot: '2024-11-17' },
-    revenue:    { firstSnapshot: '2024-11-17' },
+    // BF: app_sales from 2024-09-09; no addon ever (paid w/o DLC). Per operator
+    // 2026-05-26. DB currently has app_sales from 2024-11-11 (~9 weeks missing).
+    revenue: {
+      firstSnapshot: '2024-09-15',
+      appSalesFirstDate: '2024-09-09',
+      addonFirstDate:    null,
+    },
     addon:      { unavailable: true },  // paid with no DLC
     engagement: { firstSnapshot: '2024-11-17' },
     funnel: {

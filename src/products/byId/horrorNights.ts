@@ -6,7 +6,15 @@ export const horrorNights: ProductProfile = {
   type: 'paid',
   panels: {
     overview:   { firstSnapshot: '2024-11-17' },
-    revenue:    { firstSnapshot: '2024-11-17' },
+    // HN: app_sales from 2024-09-09 (operator's original "2024-09-02" was off
+    // by 1 week; confirmed 2026-05-27 — Meta returns fallback data for any
+    // pre-09-09 query, and the 2024-09-15 week's CSVs first-row is 2024-09-09
+    // matching BF/RE/Quest-launch cohort. No addon ever (no DLC).
+    revenue: {
+      firstSnapshot: '2024-09-15',
+      appSalesFirstDate: '2024-09-09',
+      addonFirstDate:    null,
+    },
     addon:      { unavailable: true },
     engagement: { firstSnapshot: '2024-11-17' },
     funnel: {

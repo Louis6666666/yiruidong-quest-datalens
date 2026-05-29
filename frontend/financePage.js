@@ -55,6 +55,48 @@
   ];
   const METRIC_BY_KEY = Object.fromEntries(METRICS.map(m => [m.key, m]));
 
+  // ── Range helpers (free-form date inputs, granularity-aware) ─────────────
+
+  /** Last day of a YYYY-MM month, e.g., '2024-02' → '2024-02-29'. */
+  function lastDayOfMonth(yyyymm) {
+    const [y, m] = String(yyyymm).split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  }
+
+  /**
+   * Convert state's rangeStart/rangeEnd (granularity-native format) into
+   * full YYYY-MM-DD bounds suitable for daily-date string comparison.
+   * day/week: pass-through; month: 'YYYY-MM' → 'YYYY-MM-01' / 'YYYY-MM-{last}'.
+   */
+  function normalizedRange(start, end, gran) {
+    if (!start || !end) return { startDate: null, endDate: null };
+    if (gran === 'month') {
+      return { startDate: start + '-01', endDate: lastDayOfMonth(end) };
+    }
+    return { startDate: start, endDate: end };
+  }
+
+  /** Today as 'YYYY-MM-DD' or 'YYYY-MM' (for month gran). */
+  function todayInGran(gran) {
+    const d = new Date();
+    const y = d.getFullYear(), mo = String(d.getMonth() + 1).padStart(2, '0'),
+          da = String(d.getDate()).padStart(2, '0');
+    return gran === 'month' ? `${y}-${mo}` : `${y}-${mo}-${da}`;
+  }
+
+  /** Shift back N periods in granularity-native format. */
+  function shiftBackNPeriods(x, n, gran) {
+    if (gran === 'month') {
+      const [y, m] = String(x).split('-').map(Number);
+      const d = new Date(Date.UTC(y, m - 1 - n, 1));
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    }
+    const d = new Date(String(x) + 'T00:00:00');
+    d.setDate(d.getDate() - (gran === 'week' ? n * 7 : n));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
   /** Resolve a metric value from a shadow row's metrics object. */
   function metricValue(metric, metrics) {
     if (!metrics) return null;
@@ -217,7 +259,7 @@
           <option value="launch"   ${state.finance.timeAlign === 'launch'   ? 'selected' : ''}>上线对齐</option>
         </select>
       </div>
-      ${renderRangeRow('finance', state.availableWeeks, state.finance.rangeStart, state.finance.rangeEnd)}
+      ${renderFinanceRangePicker(state.finance.granularity, state.finance.rangeStart, state.finance.rangeEnd)}
     `;
 
     host.querySelectorAll('.finance-product').forEach(el => {
@@ -247,11 +289,71 @@
         renderChart();
       });
     });
-    bindRangeRow('finance', state.availableWeeks, (start, end) => {
+    bindFinanceRangePicker(state.finance.granularity, (start, end) => {
       state.finance.rangeStart = start;
       state.finance.rangeEnd = end;
       renderControls();
       renderChart();
+    });
+  }
+
+  /**
+   * HTML5 free-form date/month inputs (operator 2026-05-27 — picker should
+   * accept any time, not be restricted to anchor dropdown). Granularity-aware:
+   *   day/week → <input type="date"> (YYYY-MM-DD)
+   *   month    → <input type="month"> (YYYY-MM)
+   * Presets relabel per granularity (4日/4周/4月 + 全部).
+   */
+  function renderFinanceRangePicker(gran, start, end) {
+    const inputType = gran === 'month' ? 'month' : 'date';
+    const periodName = gran === 'day' ? '日' : gran === 'week' ? '周' : '月';
+    const presets = [
+      { n: 4, label: `4${periodName}` },
+      { n: 12, label: `12${periodName}` },
+      { n: 26, label: `26${periodName}` },
+      { n: 52, label: `52${periodName}` },
+      { n: 'all', label: '全部' },
+    ];
+    const presetHtml = presets.map(p =>
+      `<button data-preset="${p.n}" class="finance-preset px-2 py-1 bg-gray-800 text-gray-300 hover:bg-gray-700 rounded text-xs">${p.label}</button>`
+    ).join(' ');
+    const inputCls = 'bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1';
+    return `
+      <div class="flex items-center gap-2 mt-2 flex-wrap text-xs text-gray-400">
+        <span class="text-gray-500">范围:</span>
+        <input type="${inputType}" id="finance-from" value="${start || ''}" class="${inputCls}" />
+        <span class="text-gray-500">至</span>
+        <input type="${inputType}" id="finance-to"   value="${end   || ''}" class="${inputCls}" />
+        <span class="text-gray-600 mx-1">|</span>
+        ${presetHtml}
+      </div>
+    `;
+  }
+
+  function bindFinanceRangePicker(gran, onChange) {
+    const fromEl = document.getElementById('finance-from');
+    const toEl   = document.getElementById('finance-to');
+    const trigger = () => {
+      const s = fromEl?.value || null;
+      const e = toEl?.value || null;
+      if (!s || !e) return;
+      if (s > e) onChange(e, s);   // auto-swap if reversed
+      else onChange(s, e);
+    };
+    if (fromEl) fromEl.addEventListener('change', trigger);
+    if (toEl)   toEl.addEventListener('change', trigger);
+    document.querySelectorAll('.finance-preset').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const n = btn.getAttribute('data-preset');
+        const end = todayInGran(gran);
+        if (n === 'all') {
+          const start = gran === 'month' ? '2024-09' : '2024-09-09';   // earliest data day
+          onChange(start, end);
+        } else {
+          const start = shiftBackNPeriods(end, Number(n) - 1, gran);
+          onChange(start, end);
+        }
+      });
     });
   }
 
@@ -284,30 +386,39 @@
 
     const gran = state.finance.granularity;
     const isLaunch = state.finance.timeAlign === 'launch';
-    // Display range = what the user selected. Fetch range extends back by 1
-    // year + ~1 period (for PoP lookup) so the YoY/同比 column has data.
+
+    // First, ensure a default range exists. Operator 2026-05-27: ranges are
+    // now free-form (any date), so defaults come from "last 12 periods" of the
+    // available anchors rather than the legacy week-anchored picker presets.
+    const freshAnchors = await fetchAvailableAnchors(ids, gran);
+    state.availableWeeks = freshAnchors;   // legacy name kept; holds anchors per gran
+    if (!state.finance.rangeStart || !state.finance.rangeEnd) {
+      const last = freshAnchors[freshAnchors.length - 1] || todayInGran(gran);
+      const firstIdx = Math.max(0, freshAnchors.length - 12);
+      const first = freshAnchors[firstIdx] || last;
+      state.finance.rangeStart = first;
+      state.finance.rangeEnd = last;
+    }
+
     const displayStart = state.finance.rangeStart;
     const displayEnd   = state.finance.rangeEnd;
+
+    // Normalize range to full date strings for internal filtering & fetching.
+    // month mode: 'YYYY-MM' → 'YYYY-MM-01' / 'YYYY-MM-{last_day}'.
+    const { startDate: normStart, endDate: normEnd } = normalizedRange(displayStart, displayEnd, gran);
+
+    // Fetch widens 1 year back for YoY lookup (in granularity-native format).
     const fetchStart = isLaunch ? '2020-01-01'
-                     : displayStart ? shiftBackOneYear(
-                         gran === 'day' ? addDaysIso(displayStart, -6) : displayStart, gran)
+                     : displayStart ? (gran === 'month'
+                         ? shiftBackOneYear(displayStart, gran) + '-01'
+                         : shiftBackOneYear(displayStart, gran))
                      : null;
-    const fetchEnd   = isLaunch ? '2035-12-31' : displayEnd;
+    const fetchEnd = isLaunch ? '2035-12-31' : normEnd;
 
     const seriesByPid = {};
     await Promise.all(ids.map(async pid => {
       seriesByPid[pid] = await fetchFinanceSeries(pid, m, gran, fetchStart, fetchEnd);
     }));
-
-    const freshAnchors = await fetchAvailableAnchors(ids, gran);
-    state.availableWeeks = freshAnchors;
-    if (!state.finance.rangeStart || !state.finance.rangeEnd
-        || !state.availableWeeks.includes(state.finance.rangeStart)
-        || !state.availableWeeks.includes(state.finance.rangeEnd)) {
-      const def = defaultRangeFromWeeks(state.availableWeeks);
-      state.finance.rangeStart = def.start;
-      state.finance.rangeEnd = def.end;
-    }
 
     // productsData_full has the WIDE range (for YoY lookups in summaryMap).
     // productsData_display filters to selected range (chart + table render).
@@ -319,12 +430,12 @@
       const product = state.products.find(p => p.id === pid);
       return { pid, name: product ? product.name : pid, series };
     });
+    // x format depends on gran: day/week='YYYY-MM-DD', month='YYYY-MM'.
+    // displayStart/End are in the SAME format → direct string compare works.
     const inDisplayRange = (x) => {
       if (isLaunch) return true;
       if (!displayStart || !displayEnd) return true;
-      // Day granularity: range is week-Sunday but data is daily; widen by 6 days at start.
-      const start = gran === 'day' ? addDaysIso(displayStart, -6) : displayStart;
-      return String(x) >= start && String(x) <= displayEnd;
+      return String(x) >= displayStart && String(x) <= displayEnd;
     };
     const productsData = productsData_full.map(p => ({
       ...p,
@@ -337,6 +448,8 @@
 
     renderControls();
     drawChart(chartHost, productsData, m, summaryMap, gran);
+    const pieHost = document.getElementById('finance-pie');
+    if (pieHost) drawPie(pieHost, productsData, m);
     drawTable(tableHost, productsData, m, summaryMap);
   }
 
@@ -573,6 +686,64 @@
       }
     });
     chart.on('globalout', () => updateSummaryStrip(defaultX, summaryMap, metric));
+  }
+
+  /**
+   * Pie chart: each selected product's share of the metric total over the
+   * displayed time range. Re-renders whenever productsData changes (which
+   * means range / metric / product selection changed). Operator 2026-05-27.
+   */
+  function drawPie(host, productsData, metric) {
+    const internals = I();
+    const { PRODUCT_COLORS } = internals;
+
+    if (!productsData.length) {
+      host.innerHTML = '<div class="text-xs text-gray-500 text-center py-12">无数据</div>';
+      return;
+    }
+
+    const colSum = buildColSum(productsData);
+    const total = [...colSum.values()].reduce((s, v) => s + v, 0);
+    const dataPoints = productsData.map(p => ({
+      name: p.name,
+      value: Math.max(0, colSum.get(p.pid) || 0),
+      itemStyle: { color: PRODUCT_COLORS[p.pid] || '#94a3b8' },
+    })).filter(d => d.value > 0);
+
+    if (!dataPoints.length || total <= 0) {
+      host.innerHTML = '<div class="text-xs text-gray-500 text-center py-12">选中范围内无金额数据</div>';
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="text-xs text-gray-400 mb-1">${escapeText(metric.label)} · 选中范围 占比</div>
+      <div class="w-full" style="height: 340px;" id="finance-pie-echarts"></div>
+    `;
+    const dom = document.getElementById('finance-pie-echarts');
+    const chart = echarts.init(dom, null, { renderer: 'canvas' });
+    chart.setOption({
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'item', backgroundColor: '#1e2235', borderColor: '#2a2d3e',
+        textStyle: { color: '#e2e8f0' },
+        formatter: p => {
+          const pct = total > 0 ? ((p.value / total) * 100).toFixed(1) : '0.0';
+          return `${p.marker}${p.name}<br/><b>${fmtValue(metric, p.value)}</b> (${pct}%)`;
+        } },
+      legend: { type: 'scroll', orient: 'horizontal', bottom: 0,
+        textStyle: { color: '#cbd5e1', fontSize: 11 },
+        pageTextStyle: { color: '#94a3b8' } },
+      series: [{
+        name: metric.label,
+        type: 'pie',
+        radius: ['38%', '62%'],
+        center: ['50%', '46%'],
+        avoidLabelOverlap: true,
+        label: { color: '#cbd5e1', fontSize: 10, formatter: p => `${p.name}\n${((p.value / total) * 100).toFixed(1)}%` },
+        labelLine: { lineStyle: { color: '#475569' } },
+        emphasis: { itemStyle: { shadowBlur: 10, shadowOffsetX: 0, shadowColor: 'rgba(0, 0, 0, 0.5)' } },
+        data: dataPoints,
+      }],
+    });
   }
 
   function drawTable(host, productsData, metric, summaryMap) {

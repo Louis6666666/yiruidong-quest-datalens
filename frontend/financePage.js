@@ -57,6 +57,10 @@
 
   // ── Range helpers (free-form date inputs, granularity-aware) ─────────────
 
+  // How many complete natural periods the default range spans (matches the
+  // "12周 / 12月" preset).
+  const DEFAULT_RANGE_N = 12;
+
   /** Last day of a YYYY-MM month, e.g., '2024-02' → '2024-02-29'. */
   function lastDayOfMonth(yyyymm) {
     const [y, m] = String(yyyymm).split('-').map(Number);
@@ -77,12 +81,29 @@
     return { startDate: start, endDate: end };
   }
 
-  /** Today as 'YYYY-MM-DD' or 'YYYY-MM' (for month gran). */
-  function todayInGran(gran) {
-    const d = new Date();
-    const y = d.getFullYear(), mo = String(d.getMonth() + 1).padStart(2, '0'),
-          da = String(d.getDate()).padStart(2, '0');
-    return gran === 'month' ? `${y}-${mo}` : `${y}-${mo}-${da}`;
+  /**
+   * Anchor for the END of a default/preset range: the most recent COMPLETE
+   * natural period, in granularity-native format. The current in-progress
+   * period is excluded so a preset means "the last N complete natural periods"
+   * and start/end land on natural boundaries (operator 2026-05-29).
+   *   day   → yesterday (today is in progress)
+   *   week  → ending-Sunday of the last complete Mon–Sun week
+   *   month → previous calendar month (current month is in progress)
+   */
+  function lastCompleteAnchor(gran) {
+    const now = new Date();
+    if (gran === 'month') {
+      const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (gran === 'week') {
+      const dow = d.getDay();                  // 0=Sun .. 6=Sat
+      d.setDate(d.getDate() - (dow === 0 ? 7 : dow));   // back to last completed Sunday
+    } else {
+      d.setDate(d.getDate() - 1);              // day → yesterday
+    }
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
   /** Shift back N periods in granularity-native format. */
@@ -109,7 +130,6 @@
   const state = {
     initialized: false,
     products: [],
-    availableWeeks: [],
     finance: {
       selectedProductIds: new Set(),
       metricKey: 'total_revenue',
@@ -180,23 +200,6 @@
         return v != null && !Number.isNaN(Number(v));
       })
       .map(r => ({ x: r.date, y: Number(metricValue(metric, r.metrics)), date: r.date }));
-  }
-
-  /** Available range anchors per granularity, sourced from shadow. */
-  async function fetchAvailableAnchors(pids, granularity) {
-    const internals = I();
-    if (!internals) return [];
-    const { fetchShadowAll } = internals;
-    const period = granularity === 'day' ? 'day' : granularity === 'month' ? 'day' : 'week';
-    const sets = await Promise.all(pids.map(pid => fetchShadowAll(pid, 'revenue', period, '')));
-    const set = new Set();
-    for (const rows of sets) for (const r of rows) set.add(r.date);
-    if (granularity === 'month') {
-      const months = new Set();
-      for (const d of set) months.add(String(d).slice(0, 7));
-      return [...months].sort();
-    }
-    return [...set].sort();
   }
 
   // ── Render: controls ───────────────────────────────────────────────────────
@@ -345,7 +348,7 @@
     document.querySelectorAll('.finance-preset').forEach(btn => {
       btn.addEventListener('click', () => {
         const n = btn.getAttribute('data-preset');
-        const end = todayInGran(gran);
+        const end = lastCompleteAnchor(gran);   // last COMPLETE natural period
         if (n === 'all') {
           const start = gran === 'month' ? '2024-09' : '2024-09-09';   // earliest data day
           onChange(start, end);
@@ -366,7 +369,7 @@
     const tableHost = document.getElementById('finance-table');
     if (!chartHost) return;
 
-    const { defaultRangeFromWeeks, addDaysIso, realignToLaunch } = internals;
+    const { realignToLaunch } = internals;
     const m = METRIC_BY_KEY[state.finance.metricKey];
     if (!m) return;
 
@@ -387,17 +390,13 @@
     const gran = state.finance.granularity;
     const isLaunch = state.finance.timeAlign === 'launch';
 
-    // First, ensure a default range exists. Operator 2026-05-27: ranges are
-    // now free-form (any date), so defaults come from "last 12 periods" of the
-    // available anchors rather than the legacy week-anchored picker presets.
-    const freshAnchors = await fetchAvailableAnchors(ids, gran);
-    state.availableWeeks = freshAnchors;   // legacy name kept; holds anchors per gran
+    // Default range = the last DEFAULT_RANGE_N COMPLETE natural periods, aligned
+    // to natural week/month boundaries (operator 2026-05-29). The current
+    // in-progress week/month is excluded; the free-form picker can override.
     if (!state.finance.rangeStart || !state.finance.rangeEnd) {
-      const last = freshAnchors[freshAnchors.length - 1] || todayInGran(gran);
-      const firstIdx = Math.max(0, freshAnchors.length - 12);
-      const first = freshAnchors[firstIdx] || last;
-      state.finance.rangeStart = first;
-      state.finance.rangeEnd = last;
+      const end = lastCompleteAnchor(gran);
+      state.finance.rangeStart = shiftBackNPeriods(end, DEFAULT_RANGE_N - 1, gran);
+      state.finance.rangeEnd = end;
     }
 
     const displayStart = state.finance.rangeStart;

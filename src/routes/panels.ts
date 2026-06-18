@@ -187,11 +187,9 @@ router.get('/:productId/all', (req: Request, res: Response) => {
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const granularity = parseGranularity(req);
-  // Default funnel attribution to event-surface (matches the single-product
-  // page default). Without this, FunnelModel returns BOTH attributions and
-  // aggregateSnapshots picks one nondeterministically — see 2026-05-08
-  // review #4. Monthly funnel is event-surface only by policy anyway.
-  const funnelAttribution = (req.query.funnelAttribution as string | undefined) || 'event surface';
+  // Default funnel attribution to last-touch surface. Store/Search conversion
+  // reporting uses last-touch as the canonical surface attribution.
+  const funnelAttribution = (req.query.funnelAttribution as string | undefined) || 'last-touch surface';
 
   function pick<T>(rows: T[], range?: { startDate: string; endDate: string }): T[] {
     const filtered = filterByGranularity(rows as any[], granularity);
@@ -290,7 +288,7 @@ router.get('/:productId/funnel', (req: Request, res: Response) => {
   const productId = validateProduct(req, res);
   if (!productId) return;
 
-  const attribution = req.query.attribution as string | undefined;
+  const attribution = (req.query.attribution as string | undefined) || 'last-touch surface';
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const granularity = parseGranularity(req);

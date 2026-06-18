@@ -142,6 +142,8 @@
     class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">🔬 对比分析</button>
   <button onclick="showMode('finance')" id="mode-tab-finance"
     class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">💰 财务分析</button>
+  <button onclick="showMode('article')" id="mode-tab-article"
+    class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">内容报告</button>
 </div>
 
 <!-- ── Mode: Single Product ── -->
@@ -344,12 +346,25 @@
   <!-- ===== FUNNEL PANEL ===== -->
   <div id="panel-funnel" class="hidden">
     <!-- Attribution Switcher -->
-    <div class="flex items-center gap-2 mb-4">
-      <span class="text-xs text-gray-500">Attribution:</span>
-      <button onclick="setFunnelAttribution('event surface')" id="attr-event"
-        class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Event Surface</button>
-      <button onclick="setFunnelAttribution('last-touch surface')" id="attr-last-touch"
-        class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Last-touch Surface</button>
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+      <div class="flex items-center gap-2">
+        <span class="text-xs text-gray-500">Attribution:</span>
+        <button onclick="setFunnelAttribution('event surface')" id="attr-event"
+          class="tab-inactive px-3 py-1 rounded-md text-xs font-semibold transition-all">Event Surface</button>
+        <button onclick="setFunnelAttribution('last-touch surface')" id="attr-last-touch"
+          class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Last-touch Surface</button>
+      </div>
+      <div id="funnel-day-controls" class="hidden flex flex-wrap items-center gap-2 justify-end">
+        <span class="text-xs text-gray-500">Day range:</span>
+        <button onclick="setFunnelDayPreset('all')" id="funnel-day-all"
+          class="preset-btn px-2 py-1 rounded text-xs font-medium bg-blue-600 text-white transition-all">All</button>
+        <label class="text-xs text-gray-500">From</label>
+        <input id="funnel-day-start" onchange="onFunnelDayRangeChange()" type="date"
+          class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500">
+        <label class="text-xs text-gray-500">To</label>
+        <input id="funnel-day-end" onchange="onFunnelDayRangeChange()" type="date"
+          class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500">
+      </div>
     </div>
 
     <!-- Top KPIs -->
@@ -723,6 +738,11 @@
   </div>
 </div><!-- /#mode-finance -->
 
+<!-- ── Mode: Content Report ── -->
+<div id="mode-article" class="hidden">
+  <div id="article-report-root"></div>
+</div><!-- /#mode-article -->
+
 <!-- Footer -->
 <div class="px-6 py-3 border-t border-gray-800 text-xs text-gray-600 flex justify-between">
   <span>Quest DataLens v0.1 · Data Source: Meta Horizon Store Analytics</span>
@@ -733,6 +753,7 @@
 <script src="./chartUtils.js"></script>
 <script src="./comparePage.js"></script>
 <script src="./financePage.js"></script>
+<script src="./articleReportPage.js?v=20260616-youtube-summary"></script>
 <script src="./loginPage.js"></script>
 <script src="./usersPage.js"></script>
 <script>
@@ -752,7 +773,10 @@ let availableWeeks = []; // sorted oldest→newest
 let chartsInited = {};
 let selectedStartWeek = ''; // snapshot_date of start week
 let selectedEndWeek = '';   // snapshot_date of end week
-let currentFunnelAttribution = 'event surface'; // 'event surface' | 'last-touch surface'
+let currentFunnelAttribution = 'last-touch surface'; // 'event surface' | 'last-touch surface'
+let selectedFunnelDayStart = '';
+let selectedFunnelDayEnd = '';
+let lastFunnelDayBoundsKey = '';
 
 // Granularity state (Phase 3 monthly view). 'weekly' is the legacy default
 // and aggregates per-day CSV-derived series; 'monthly' reads dedicated
@@ -768,6 +792,151 @@ let selectedEndMonth = '';         // 'YYYY-MM-DD' month-end of range end (== st
 function filterByRange(rows) {
   if (!rows || !rows.length) return [];
   return rows;
+}
+
+function rowsInDateRange(rows, startDate, endDate) {
+  if (!rows || !rows.length) return [];
+  return rows.filter(row => {
+    const d = String(row.date || '').slice(0, 10);
+    if (!d) return false;
+    if (startDate && d < startDate) return false;
+    if (endDate && d > endDate) return false;
+    return true;
+  });
+}
+
+function sumField(rows, key) {
+  return (rows || []).reduce((sum, row) => sum + (Number(row[key]) || 0), 0);
+}
+
+function getFunnelDayBounds(f) {
+  const dates = (f?.ts_funnel || [])
+    .map(row => String(row.date || '').slice(0, 10))
+    .filter(Boolean)
+    .sort();
+  if (!dates.length) return null;
+  return { min: dates[0], max: dates[dates.length - 1], key: `${dates[0]}..${dates[dates.length - 1]}` };
+}
+
+function isFullFunnelDayRange(bounds) {
+  return !!bounds && selectedFunnelDayStart === bounds.min && selectedFunnelDayEnd === bounds.max;
+}
+
+function ensureFunnelDayRange(f) {
+  const bounds = getFunnelDayBounds(f);
+  if (!bounds) {
+    selectedFunnelDayStart = '';
+    selectedFunnelDayEnd = '';
+    lastFunnelDayBoundsKey = '';
+    return null;
+  }
+  if (lastFunnelDayBoundsKey !== bounds.key || !selectedFunnelDayStart || !selectedFunnelDayEnd) {
+    selectedFunnelDayStart = bounds.min;
+    selectedFunnelDayEnd = bounds.max;
+    lastFunnelDayBoundsKey = bounds.key;
+  }
+  if (selectedFunnelDayStart < bounds.min) selectedFunnelDayStart = bounds.min;
+  if (selectedFunnelDayEnd > bounds.max) selectedFunnelDayEnd = bounds.max;
+  if (selectedFunnelDayStart > selectedFunnelDayEnd) selectedFunnelDayStart = selectedFunnelDayEnd;
+  return bounds;
+}
+
+function updateFunnelDayControls(f) {
+  const controls = document.getElementById('funnel-day-controls');
+  if (!controls) return null;
+  const bounds = ensureFunnelDayRange(f);
+  if (!bounds) {
+    controls.classList.add('hidden');
+    return null;
+  }
+  controls.classList.remove('hidden');
+  const startEl = document.getElementById('funnel-day-start');
+  const endEl = document.getElementById('funnel-day-end');
+  for (const el of [startEl, endEl]) {
+    if (!el) continue;
+    el.min = bounds.min;
+    el.max = bounds.max;
+  }
+  if (startEl) startEl.value = selectedFunnelDayStart;
+  if (endEl) endEl.value = selectedFunnelDayEnd;
+  const allBtn = document.getElementById('funnel-day-all');
+  if (allBtn) {
+    allBtn.className = isFullFunnelDayRange(bounds)
+      ? 'preset-btn px-2 py-1 rounded text-xs font-medium bg-blue-600 text-white transition-all'
+      : 'preset-btn px-2 py-1 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
+  }
+  return bounds;
+}
+
+function onFunnelDayRangeChange() {
+  const startEl = document.getElementById('funnel-day-start');
+  const endEl = document.getElementById('funnel-day-end');
+  selectedFunnelDayStart = startEl?.value || selectedFunnelDayStart;
+  selectedFunnelDayEnd = endEl?.value || selectedFunnelDayEnd;
+  if (selectedFunnelDayStart > selectedFunnelDayEnd) {
+    selectedFunnelDayEnd = selectedFunnelDayStart;
+    if (endEl) endEl.value = selectedFunnelDayEnd;
+  }
+  renderFunnel();
+}
+
+function setFunnelDayPreset(preset) {
+  const bounds = getFunnelDayBounds(allData.funnel);
+  if (!bounds) return;
+  if (preset === 'all') {
+    selectedFunnelDayStart = bounds.min;
+    selectedFunnelDayEnd = bounds.max;
+  }
+  renderFunnel();
+}
+
+function buildFunnelForDayRange(f, bounds) {
+  if (!f || !bounds || isFullFunnelDayRange(bounds)) return f;
+  const tsFunnel = rowsInDateRange(f.ts_funnel || [], selectedFunnelDayStart, selectedFunnelDayEnd);
+  const tsConversion = rowsInDateRange(f.ts_conversion || [], selectedFunnelDayStart, selectedFunnelDayEnd);
+  const tsWishlist90d = rowsInDateRange(f.ts_wishlist_90d || [], selectedFunnelDayStart, selectedFunnelDayEnd);
+  const tsWishlist = rowsInDateRange(f.ts_wishlist || [], selectedFunnelDayStart, selectedFunnelDayEnd);
+
+  const reach = sumField(tsFunnel, 'reach');
+  const clicks = sumField(tsFunnel, 'clicks');
+  const conversions = sumField(tsFunnel, 'conversions');
+  const wishlistAdds = sumField(tsFunnel, 'wishlist_adds');
+  const wishlistAdditions = sumField(tsWishlist, 'additions');
+  const wishlistPurchases = sumField(tsWishlist, 'purchases');
+  const wishlistDeletions = sumField(tsWishlist, 'deletions');
+  const latestWishlist = tsWishlist[tsWishlist.length - 1] || null;
+
+  return {
+    ...f,
+    reach,
+    clicks,
+    conversions,
+    wishlist_adds: wishlistAdds,
+    reach_to_click_rate: reach ? clicks / reach : 0,
+    click_to_conversion_rate: clicks ? conversions / clicks : 0,
+    reach_to_conversion_rate: reach ? conversions / reach : 0,
+    active_wishlists: latestWishlist?.active ?? f.active_wishlists,
+    wishlist_additions: wishlistAdditions,
+    wishlist_purchases: wishlistPurchases,
+    wishlist_deletions: wishlistDeletions,
+    ts_funnel: tsFunnel,
+    ts_conversion: tsConversion,
+    ts_wishlist_90d: tsWishlist90d,
+    ts_wishlist: tsWishlist,
+    surface_totals: [{
+      surface: 'All',
+      reach,
+      clicks,
+      conversions,
+      wishlist: wishlistAdds,
+    }],
+    surface_rates: [{
+      surface: 'All',
+      reach_to_click_rate: reach ? clicks / reach : 0,
+      click_to_conversion_rate: clicks ? conversions / clicks : 0,
+      reach_to_conversion_rate: reach ? conversions / reach : 0,
+    }],
+  };
 }
 
 /** Update period label and granularity text in header */
@@ -1511,11 +1680,12 @@ function renderKpiCards(containerId, cards) {
 // ── Top-level mode switch (single-product / compare) ─────────────────────────
 let currentMode = 'single';
 function showMode(name) {
-  if (name !== 'single' && name !== 'compare' && name !== 'finance') return;
+  if (name !== 'single' && name !== 'compare' && name !== 'finance' && name !== 'article') return;
   currentMode = name;
   document.getElementById('mode-single').classList.toggle('hidden', name !== 'single');
   document.getElementById('mode-compare').classList.toggle('hidden', name !== 'compare');
   document.getElementById('mode-finance').classList.toggle('hidden', name !== 'finance');
+  document.getElementById('mode-article').classList.toggle('hidden', name !== 'article');
   document.querySelectorAll('.mode-tab').forEach(el => {
     el.className = el.className.replace('tab-active', 'tab-inactive');
   });
@@ -1527,6 +1697,9 @@ function showMode(name) {
   }
   if (name === 'finance' && typeof FinancePage !== 'undefined') {
     FinancePage.activate({ products: window.allProducts || [] });
+  }
+  if (name === 'article' && typeof ArticleReportPage !== 'undefined') {
+    ArticleReportPage.activate({ products: window.allProducts || [] });
   }
 }
 
@@ -1847,8 +2020,10 @@ function activeTab(group) {
 
 // ── Funnel Panel ──────────────────────────
 function renderFunnel() {
-  const f = allData.funnel;
-  if (!f) return;
+  const rawFunnel = allData.funnel;
+  if (!rawFunnel) return;
+  const dayBounds = updateFunnelDayControls(rawFunnel);
+  const f = buildFunnelForDayRange(rawFunnel, dayBounds);
 
   // ── Top KPIs ──
   document.getElementById('kpi-reach').textContent = fmt(f.reach);
@@ -2738,6 +2913,9 @@ function onProductChange() {
   availableMonths = [];
   selectedStartMonth = '';
   selectedEndMonth = '';
+  selectedFunnelDayStart = '';
+  selectedFunnelDayEnd = '';
+  lastFunnelDayBoundsKey = '';
   loadAll();
 }
 

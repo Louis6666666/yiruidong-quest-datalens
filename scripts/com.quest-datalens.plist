@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.quest-datalens</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/tayler/Library/Application Support/QuestDataLens/launchd-start.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/tayler/Documents/Codex/2026-06-05/xutailang1984-quest-datalens-https-github-com/project/yiruidong-quest-datalens</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>NODE_ENV</key>
+    <string>production</string>
+    <key>PORT</key>
+    <string>4003</string>
+    <key>TS_NODE_PROJECT</key>
+    <string>tsconfig.prod.json</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/tayler/Documents/Codex/2026-06-05/xutailang1984-quest-datalens-https-github-com/project/yiruidong-quest-datalens/data/logs/launchd.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/tayler/Documents/Codex/2026-06-05/xutailang1984-quest-datalens-https-github-com/project/yiruidong-quest-datalens/data/logs/launchd.err.log</string>
+</dict>
+</plist>

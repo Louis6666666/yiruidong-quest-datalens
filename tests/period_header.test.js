@@ -24,7 +24,7 @@ test('frontend loads period utility before inline dashboard script', () => {
   assert.match(html, /<script src="\.\/chartUtils\.js"><\/script>/);
   const periodIdx = html.indexOf('<script src="./periodUtils.js">');
   const chartIdx = html.indexOf('<script src="./chartUtils.js">');
-  const inlineIdx = html.search(/<script>\s*\nlet PRODUCT_ID/);
+  const inlineIdx = html.indexOf("let PRODUCT_ID = '6743334779111805'");
   assert.ok(periodIdx > 0 && chartIdx > 0 && inlineIdx > 0, 'all three script positions must be located');
   assert.ok(periodIdx < inlineIdx, 'periodUtils must be loaded before the inline dashboard script');
   assert.ok(chartIdx < inlineIdx, 'chartUtils must be loaded before the inline dashboard script');

@@ -24,6 +24,10 @@ export const env = {
   COOKIES_PATH: optional('COOKIES_PATH', path.resolve(process.cwd(), 'data/cookies.json')),
   SCREENSHOTS_DIR: optional('SCREENSHOTS_DIR', path.resolve(process.cwd(), 'data/screenshots')),
   SCRAPER_CAPTURE_DIR: optional('SCRAPER_CAPTURE_DIR', path.resolve(process.cwd(), 'data/captures')),
+  YOUTUBE_API_KEY: optional('YOUTUBE_API_KEY'),
+  YOUTUBE_OAUTH_CLIENT_ID: optional('YOUTUBE_OAUTH_CLIENT_ID'),
+  YOUTUBE_OAUTH_CLIENT_SECRET: optional('YOUTUBE_OAUTH_CLIENT_SECRET'),
+  YOUTUBE_OAUTH_REDIRECT_URI: optional('YOUTUBE_OAUTH_REDIRECT_URI', `http://localhost:${optional('PORT', '3001')}/api/youtube/oauth/callback`),
 
   SCRAPER_HEADLESS: optional('SCRAPER_HEADLESS', 'true') === 'true',
   SCRAPER_TIMEOUT_MS: parseInt(optional('SCRAPER_TIMEOUT_MS', '60000'), 10),

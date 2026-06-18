@@ -94,9 +94,9 @@ test('computePayingUsersDaily zeros out days where ARPPU is zero (avoid Infinity
   const { computePayingUsersDaily } = loadComparePage();
   const out = computePayingUsersDaily({
     ts_addon_revenue: [
-      { date: '2026-05-01', value: 100 },
-      { date: '2026-05-02', value: 200 },
-      { date: '2026-05-03', value: 300 },
+      { date: '2026-05-01', revenue: 100 },
+      { date: '2026-05-02', revenue: 200 },
+      { date: '2026-05-03', revenue: 300 },
     ],
     ts_arppu: [
       { date: '2026-05-01', value: 10 },
@@ -198,11 +198,11 @@ test('shiftSeriesBackward moves x dates earlier by N weeks (lag analysis)', () =
   assert.deepEqual(out.map(r => r.x), ['2025-01-05', '2025-01-12']);
 });
 
-test('METRICS registry covers exactly the 13 v1 metrics across two business lines', () => {
+test('METRICS registry covers the current metrics across two business lines', () => {
   const { METRICS } = loadComparePage();
-  assert.equal(METRICS.length, 13);
+  assert.equal(METRICS.length, 14);
   const byGroup = METRICS.reduce((m, x) => ((m[x.group] = (m[x.group] || 0) + 1), m), {});
-  assert.equal(byGroup.funnel, 6, 'funnel line: reach/clicks/conversions/new_users + 2 paying-user variants');
+  assert.equal(byGroup.funnel, 7, 'funnel line: reach/clicks/conversions/wishlist/new_users + 2 paying-user variants');
   assert.equal(byGroup.lifecycle, 7, 'lifecycle line: DAU + 4 retention/resurrection + total_revenue + arppu');
 });
 
@@ -218,11 +218,11 @@ test('paying_users_iap metric applies to paid + free_iap (free_referral has no a
   assert.deepEqual(m.applies, ['paid', 'free_iap']);
 });
 
-test('PRODUCT_PAIRS hard-codes only the two known referral pairs (PD-DF, HS-HF)', () => {
+test('PRODUCT_PAIRS hard-codes the known paid/referral pairs', () => {
   const { PRODUCT_PAIRS } = loadComparePage();
-  assert.equal(PRODUCT_PAIRS.length, 2);
+  assert.equal(PRODUCT_PAIRS.length, 5);
   const ids = PRODUCT_PAIRS.map(p => p.id).sort();
-  assert.deepEqual(ids, ['hs-hf', 'pd-df']);
+  assert.deepEqual(ids, ['bf-ff', 'hn-sf', 'hs-hf', 'pd-df', 're-ef']);
 });
 
 test('productTypeShort maps backend product_type strings to free/paid/iap labels', () => {

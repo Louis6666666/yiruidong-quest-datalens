@@ -43,6 +43,10 @@ function isBackfillCampaignActive(): boolean {
 const taskTimers = new Map<number, ReturnType<typeof setTimeout>>();
 let running = false;
 let lastRun: { at: string; status: string; detail?: string; taskId?: number } | null = null;
+let weeklyCatchupTimer: ReturnType<typeof setTimeout> | null = null;
+
+const WEEKLY_CATCHUP_STARTUP_DELAY_MS = 2 * 60_000;
+const WEEKLY_CATCHUP_RETRY_MS = 30 * 60_000;
 
 // ── Date helpers ─────────────────────────────────────────────────────────────
 
@@ -107,6 +111,89 @@ function countProductsWithOverviewForWeek(snapshotDate: string): number {
     'SELECT COUNT(DISTINCT product_id) AS cnt FROM panel_overview WHERE snapshot_date = ? AND period_days = 7'
   ).get(snapshotDate) as { cnt: number };
   return row?.cnt ?? 0;
+}
+
+function expectedWeeklyProductCount(): number {
+  return ProductModel.findAll().length;
+}
+
+function latestWeeklyCoverage(now: Date = new Date()): {
+  range: { startDate: string; endDate: string };
+  actual: number;
+  expected: number;
+  complete: boolean;
+} {
+  const range = lastCompletedWeekRange(now);
+  const expected = expectedWeeklyProductCount();
+  const actual = countProductsWithOverviewForWeek(range.endDate);
+  return { range, actual, expected, complete: expected > 0 && actual >= expected };
+}
+
+function weeklyCatchupEligibleAt(range: { endDate: string }): Date {
+  const end = parseLocalDate(range.endDate);
+  if (!end) return new Date(0);
+  const monday = addDays(end, 1);
+  monday.setHours(3, 0, 0, 0);
+  return monday;
+}
+
+function scheduleWeeklyCatchup(delayMs: number, reason: string): void {
+  if (weeklyCatchupTimer) clearTimeout(weeklyCatchupTimer);
+  logger.info(`[scheduler:weekly-catchup] Scheduled in ${Math.round(delayMs / 60_000)}m (${reason})`);
+  weeklyCatchupTimer = setTimeout(() => {
+    weeklyCatchupTimer = null;
+    runWeeklyCatchup(reason).catch(err => {
+      logger.error(`[scheduler:weekly-catchup] Unhandled error: ${err instanceof Error ? err.message : err}`);
+      scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, 'unhandled error retry');
+    });
+  }, Math.max(1000, delayMs));
+}
+
+async function runWeeklyCatchup(reason: string): Promise<void> {
+  const now = new Date();
+  const coverage = latestWeeklyCoverage(now);
+  const eligibleAt = weeklyCatchupEligibleAt(coverage.range);
+
+  if (now < eligibleAt) {
+    const delay = eligibleAt.getTime() - now.getTime();
+    logger.info(
+      `[scheduler:weekly-catchup] Latest week ${coverage.range.startDate}..${coverage.range.endDate} ` +
+      `is not eligible until ${eligibleAt.toLocaleString()}`,
+    );
+    scheduleWeeklyCatchup(delay, 'waiting for weekly collection window');
+    return;
+  }
+
+  if (coverage.complete) {
+    logger.info(
+      `[scheduler:weekly-catchup] Latest week complete ` +
+      `(${coverage.actual}/${coverage.expected} products for ${coverage.range.endDate}); no catch-up needed`,
+    );
+    return;
+  }
+
+  const skip = preflightSkip();
+  if (skip) {
+    logger.warn(`[scheduler:weekly-catchup] Cannot run yet — ${skip.reason}`);
+    scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, skip.reason);
+    return;
+  }
+
+  logger.warn(
+    `[scheduler:weekly-catchup] Latest week incomplete ` +
+    `(${coverage.actual}/${coverage.expected} products for ${coverage.range.endDate}); running catch-up (${reason})`,
+  );
+  const result = await runWeeklyCollection();
+  const after = latestWeeklyCoverage();
+  if (!after.complete) {
+    logger.warn(
+      `[scheduler:weekly-catchup] Still incomplete after catch-up ` +
+      `(${after.actual}/${after.expected} products for ${after.range.endDate}, status=${result.status}); retrying later`,
+    );
+    scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, `latest week still incomplete: ${result.status}`);
+  } else {
+    logger.info(`[scheduler:weekly-catchup] Catch-up complete (${after.actual}/${after.expected} products)`);
+  }
 }
 
 // ── Weekly collection (latest complete natural week, with prior-week fallback) ─
@@ -357,10 +444,16 @@ async function fireTask(taskId: number): Promise<void> {
     const result = await fn();
     SchedulerTaskModel.recordRun(task.id, result.status, result.detail);
     lastRun = { at: new Date().toISOString(), status: result.status, detail: result.detail, taskId: task.id };
+    if (task.granularity === 'weekly' && result.status !== 'success') {
+      scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, `task #${task.id} finished ${result.status}`);
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error(`[scheduler] Task #${task.id} unhandled error: ${message}`);
     SchedulerTaskModel.recordRun(task.id, 'error', message);
+    if (task.granularity === 'weekly') {
+      scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, `task #${task.id} unhandled error`);
+    }
   }
 }
 
@@ -386,16 +479,65 @@ function migrateLegacyConfigIfNeeded(): void {
   logger.info(`[scheduler] Migrated legacy config → task #${task.id} ${describeTask(task)}`);
 }
 
+function ensureDefaultWeeklyTaskEnabled(): void {
+  const db = getDb();
+  db.prepare(`
+    UPDATE scheduler_config
+    SET enabled=1,
+        mode='weekly',
+        day_of_week=1,
+        hour=3,
+        minute=0,
+        updated_at=datetime('now')
+    WHERE id=1
+  `).run();
+
+  const existing = db.prepare(`
+    SELECT id FROM scheduler_tasks
+    WHERE granularity='weekly'
+      AND cadence='weekly'
+      AND day_of_week=1
+    ORDER BY id ASC
+    LIMIT 1
+  `).get() as { id: number } | undefined;
+
+  if (existing) {
+    db.prepare(`
+      UPDATE scheduler_tasks
+      SET enabled=1,
+          hour=3,
+          minute=0,
+          updated_at=datetime('now')
+      WHERE id=?
+    `).run(existing.id);
+    logger.info(`[scheduler] Default weekly task #${existing.id} enforced enabled`);
+    return;
+  }
+
+  const task = SchedulerTaskModel.create({
+    granularity: 'weekly',
+    cadence: 'weekly',
+    day_of_week: 1,
+    hour: 3,
+    minute: 0,
+    enabled: 1,
+    label: 'Weekly product data collection',
+  });
+  logger.info(`[scheduler] Default weekly task #${task.id} created and enabled`);
+}
+
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /** Start the scheduler. Reads tasks from DB and arms one timer per enabled task. */
 export function startWeeklyScheduler(): void {
   try {
     migrateLegacyConfigIfNeeded();
+    ensureDefaultWeeklyTaskEnabled();
   } catch (err) {
     logger.error(`[scheduler] Legacy migration failed: ${err instanceof Error ? err.message : err}`);
   }
   startAllTasks();
+  scheduleWeeklyCatchup(WEEKLY_CATCHUP_STARTUP_DELAY_MS, 'scheduler startup');
 }
 
 /** Arm every enabled task in the DB (idempotent — clears existing timers first). */
@@ -438,6 +580,10 @@ export function reloadTask(taskId: number): void {
 export function stopWeeklyScheduler(): void {
   for (const [, t] of taskTimers) clearTimeout(t);
   taskTimers.clear();
+  if (weeklyCatchupTimer) {
+    clearTimeout(weeklyCatchupTimer);
+    weeklyCatchupTimer = null;
+  }
   logger.info('[scheduler] All task timers cleared');
 }
 

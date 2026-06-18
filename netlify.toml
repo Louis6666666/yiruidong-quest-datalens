@@ -1,0 +1,9 @@
+[dev]
+  command = "env PORT=4001 npm run dev"
+  targetPort = 4001
+  port = 8888
+  publish = "frontend"
+  autoLaunch = false
+
+[functions]
+  included_files = ["deploy-readonly/netlify/functions/snapshot.json"]

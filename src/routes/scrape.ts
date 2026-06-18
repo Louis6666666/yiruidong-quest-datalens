@@ -502,6 +502,20 @@ router.put('/scheduler/tasks/:id', requireAuth, requireRole('operator'), (req: R
     return;
   }
   try {
+    const existing = SchedulerTaskModel.findById(id);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: `task #${id} not found` });
+      return;
+    }
+    if (
+      existing.granularity === 'weekly' &&
+      existing.cadence === 'weekly' &&
+      existing.day_of_week === 1 &&
+      v.data.enabled === 0
+    ) {
+      res.status(400).json({ ok: false, error: 'default weekly product collection cannot be disabled' });
+      return;
+    }
     const updated = SchedulerTaskModel.update(id, v.data);
     if (!updated) {
       res.status(404).json({ ok: false, error: `task #${id} not found` });

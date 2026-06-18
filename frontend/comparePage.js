@@ -64,13 +64,21 @@
 
   const API = '/api';
 
+  const EVENT_TYPE_META = {
+    promotion: { label: '促销/打折', color: '#f59e0b' },
+    advertising: { label: '广告投放', color: '#3b82f6' },
+    release: { label: '版本更新', color: '#8b5cf6' },
+    holiday: { label: '节日/平台活动', color: '#22c55e' },
+    other: { label: '其他', color: '#94a3b8' },
+  };
+
   /**
    * Metric registry.
    *
    * `shadow` describes how to read from the shadow_timeseries layer:
    *   panel  — which shadow panel to query
    *   key    — which metrics JSON key to extract
-   *   attr   — funnel attribution (default: 'event surface')
+   *   attr   — funnel attribution (default: 'last-touch surface')
    *
    * The legacy `day/week/month` extractor functions are kept for Section B
    * (pair-coupling charts) which still reads from panel_* history.
@@ -79,21 +87,27 @@
     // ── 第一条线：曝光 → 转化漏斗 ──
     { key: 'reach', label: '曝光 (reach)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'funnel',
-      shadow: { panel: 'funnel', key: 'reach', attr: 'event surface' },
+      shadow: { panel: 'funnel', key: 'reach', attr: 'last-touch surface' },
       day:   s => mapDaily(s.ts_funnel, 'reach'),
       week:  s => s.reach,
     },
     { key: 'clicks', label: '点击 (clicks)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'funnel',
-      shadow: { panel: 'funnel', key: 'clicks', attr: 'event surface' },
+      shadow: { panel: 'funnel', key: 'clicks', attr: 'last-touch surface' },
       day:   s => mapDaily(s.ts_funnel, 'clicks'),
       week:  s => s.clicks,
     },
     { key: 'conversions', label: '转化 (conversions)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'funnel',
-      shadow: { panel: 'funnel', key: 'conversions', attr: 'event surface' },
+      shadow: { panel: 'funnel', key: 'conversions', attr: 'last-touch surface' },
       day:   s => mapDaily(s.ts_funnel, 'conversions'),
       week:  s => s.conversions,
+    },
+    { key: 'wishlist_adds', label: '愿望单新增 (wishlist)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
+      panel: 'funnel',
+      shadow: { panel: 'funnel', key: 'wishlist_adds', attr: 'last-touch surface' },
+      day:   s => mapDaily(s.ts_wishlist, 'adds'),
+      week:  s => s.wishlist_adds,
     },
     { key: 'new_users', label: '新增用户 (new_users)', group: 'funnel', applies: ['paid', 'free_iap', 'free_referral'],
       panel: 'engagement',
@@ -177,6 +191,18 @@
   ];
 
   const METRIC_BY_KEY = Object.fromEntries(METRICS.map(m => [m.key, m]));
+
+  const FUNNEL_SURFACE_METRICS = new Set(['reach', 'clicks', 'conversions', 'wishlist_adds']);
+  const FUNNEL_SURFACE_BREAKDOWNS = [
+    { key: 'all', label: '总和' },
+    { key: 'Search', label: 'Search' },
+    { key: 'Store', label: 'Store' },
+  ];
+  const REVENUE_BREAKDOWNS = [
+    { key: 'all', label: '总收入' },
+    { key: 'app', label: 'App 本体' },
+    { key: 'addon', label: 'Add-on' },
+  ];
 
   // ── Pure helpers ────────────────────────────────────────────────────────────
 
@@ -370,6 +396,181 @@
     return `${y}-${mo}-${da}`;
   }
 
+  function monthStartIso(dateStr) {
+    const d = new Date(dateStr + 'T12:00:00');
+    const y = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    return `${y}-${mo}-01`;
+  }
+
+  function chartDateExtent(xs, period) {
+    const dates = (xs || [])
+      .filter(x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x.slice(0, 10)))
+      .map(x => x.slice(0, 10));
+    if (!dates.length) return { min: null, max: null };
+    const first = dates[0];
+    const last = dates[dates.length - 1];
+    const min = period === 'month' ? monthStartIso(first)
+              : period === 'week'  ? addDaysIso(first, -6)
+              : first;
+    return { min, max: addDaysIso(last, 1) };
+  }
+
+  function buildTimeXAxis(xs, period) {
+    const extent = chartDateExtent(xs, period);
+    return {
+      xAxis: {
+        type: 'time',
+        min: extent.min,
+        max: extent.max,
+        axisLine: { lineStyle: { color: '#2a2d3e' } },
+        axisLabel: {
+          color: '#64748b',
+          fontSize: 11,
+          formatter: value => {
+            const d = new Date(value);
+            if (Number.isNaN(d.getTime())) return '';
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return period === 'month' ? `${y}-${m}` : `${m}-${day}`;
+          },
+        },
+      },
+      extent,
+      extraGridBottom: 0,
+    };
+  }
+
+  function rangesOverlap(aStart, aEnd, bStart, bEnd) {
+    return aStart <= bEnd && bStart <= aEnd;
+  }
+
+  function eventColor(ev) {
+    return ev.color || (EVENT_TYPE_META[ev.event_type] ? EVENT_TYPE_META[ev.event_type].color : EVENT_TYPE_META.other.color);
+  }
+
+  function eventTypeLabel(type) {
+    return EVENT_TYPE_META[type] ? EVENT_TYPE_META[type].label : EVENT_TYPE_META.other.label;
+  }
+
+  async function fetchProductEvents(productId, force = false) {
+    if (!productId) return [];
+    if (!force && state.eventsByProduct[productId]) return state.eventsByProduct[productId];
+    const res = await fetch(`${API}/products/${encodeURIComponent(productId)}/events`).then(r => r.json());
+    const data = (res && res.ok && Array.isArray(res.data)) ? res.data : [];
+    const merged = mergeLocalEvents(productId, data);
+    state.eventsByProduct[productId] = merged;
+    return merged;
+  }
+
+  function isReadonlySnapshot() {
+    return location.hostname.includes('netlify.app') || location.hostname.includes('netlify.live');
+  }
+
+  function localEventsKey(productId) {
+    return `quest-datalens:local-events:${productId}`;
+  }
+
+  function readLocalEvents(productId) {
+    try {
+      const raw = localStorage.getItem(localEventsKey(productId));
+      const data = raw ? JSON.parse(raw) : [];
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeLocalEvents(productId, events) {
+    localStorage.setItem(localEventsKey(productId), JSON.stringify(events || []));
+  }
+
+  function mergeLocalEvents(productId, serverEvents) {
+    const byId = new Map();
+    for (const ev of serverEvents || []) byId.set(Number(ev.id), ev);
+    for (const ev of readLocalEvents(productId)) byId.set(Number(ev.id), ev);
+    return [...byId.values()].sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)));
+  }
+
+  function upsertLocalEvent(productId, payload, editingId) {
+    const events = readLocalEvents(productId);
+    const now = new Date().toISOString();
+    const id = editingId ? Number(editingId) : -Date.now();
+    const nextEvent = {
+      ...payload,
+      id,
+      product_id: productId,
+      created_at: payload.created_at || now,
+      updated_at: now,
+    };
+    const idx = events.findIndex(ev => Number(ev.id) === id);
+    if (idx >= 0) events[idx] = { ...events[idx], ...nextEvent };
+    else events.push(nextEvent);
+    writeLocalEvents(productId, events);
+    return mergeLocalEvents(productId, state.eventsByProduct[productId] || []);
+  }
+
+  function deleteLocalEvent(productId, id) {
+    const events = readLocalEvents(productId);
+    const next = events.filter(ev => Number(ev.id) !== Number(id));
+    if (next.length === events.length) return false;
+    writeLocalEvents(productId, next);
+    state.eventsByProduct[productId] = mergeLocalEvents(productId, (state.eventsByProduct[productId] || []).filter(ev => Number(ev.id) !== Number(id)));
+    return true;
+  }
+
+  function isReadonlyMutationError(res) {
+    return res && !res.ok && /read-only|readonly|mutations are disabled/i.test(String(res.error || ''));
+  }
+
+  function refreshLocalEvents(productId) {
+    const serverEvents = (state.eventsByProduct[productId] || []).filter(ev => Number(ev.id) > 0);
+    const data = mergeLocalEvents(productId, serverEvents);
+    state.eventsByProduct[productId] = data;
+    return data;
+  }
+
+  function visibleEventsForProduct(productId) {
+    const events = state.eventsByProduct[productId] || [];
+    return events.filter(ev => !state.section0.hiddenEventIds.has(Number(ev.id)));
+  }
+
+  function eventMarkAreas(productId, extent) {
+    const bands = [];
+    const events = visibleEventsForProduct(productId);
+    for (const ev of events) {
+      const eventStart = String(ev.start_date || '').slice(0, 10);
+      const eventEnd = String(ev.end_date || '').slice(0, 10);
+      if (!extent || !extent.min || !extent.max) continue;
+      const eventEndExclusive = addDaysIso(eventEnd, 1);
+      if (!rangesOverlap(eventStart, eventEndExclusive, extent.min, extent.max)) continue;
+      const color = eventColor(ev);
+      const areaStart = eventStart < extent.min ? extent.min : eventStart;
+      const areaEnd = eventEndExclusive > extent.max ? extent.max : eventEndExclusive;
+      bands.push([
+        {
+          name: ev.title,
+          xAxis: areaStart,
+          itemStyle: { color: color + '38', borderColor: color + 'cc', borderWidth: 1 },
+          label: {
+            show: true,
+            position: 'insideTop',
+            color: '#f8fafc',
+            fontSize: 10,
+            fontWeight: 700,
+            backgroundColor: color,
+            borderRadius: 3,
+            padding: [2, 5],
+            formatter: `${eventTypeLabel(ev.event_type)} · ${ev.title}`,
+          },
+        },
+        { xAxis: areaEnd },
+      ]);
+    }
+    return bands;
+  }
+
   /** Filter snapshots whose snapshot_date falls within [startSunday, endSunday] inclusive. */
   function filterSnapshotsByRange(snapshots, startSunday, endSunday) {
     if (!startSunday && !endSunday) return snapshots;
@@ -428,6 +629,12 @@
       granularity: 'week',
       rangeStart: null,
       rangeEnd: null,
+      hiddenEventIds: new Set(),
+      editingEventId: null,
+      splitMetricKey: null,
+      comments: [],
+      selectedCommentContext: null,
+      youtubeVideos: [],
     },
     sectionA: {
       selectedProductIds: new Set(),
@@ -436,6 +643,8 @@
       timeAlign: 'calendar',  // 'calendar' | 'launch'
       rangeStart: null,  // ISO Sunday string
       rangeEnd: null,    // ISO Sunday string
+      comments: [],
+      selectedCommentContext: null,
     },
     sectionB: {
       pairId: 'all',
@@ -447,6 +656,7 @@
       rangeStart: null,
       rangeEnd: null,
     },
+    eventsByProduct: {},
   };
 
   /** Pick a default range from a sorted weeks list — last 26 weeks if available. */
@@ -546,6 +756,120 @@
         .map(r => ({ x: r.date, y: Number(sh.derive(r.metrics)), date: r.date }));
     }
     return buildSeriesFromShadow(rows, sh.key, startDate, endDate);
+  }
+
+  function breakdownOptionsForMetric(metric, period) {
+    if (FUNNEL_SURFACE_METRICS.has(metric.key)) {
+      return FUNNEL_SURFACE_BREAKDOWNS.map(opt => ({
+        ...opt,
+        disabled: opt.key !== 'all' && period !== 'week',
+      }));
+    }
+    if (metric.key === 'total_revenue') return REVENUE_BREAKDOWNS;
+    return [{ key: 'all', label: '总和' }];
+  }
+
+  function splitOptionsForMetric(metric, period) {
+    const options = breakdownOptionsForMetric(metric, period)
+      .filter(opt => opt.key !== 'all' && !opt.disabled);
+    if (FUNNEL_SURFACE_METRICS.has(metric.key)) {
+      options.sort((a, b) => {
+        const order = { Store: 0, Search: 1 };
+        return (order[a.key] ?? 99) - (order[b.key] ?? 99);
+      });
+    }
+    return options;
+  }
+
+  function canSplitMetric(metric, period) {
+    return splitOptionsForMetric(metric, period).length > 0;
+  }
+
+  function breakdownLabel(metric, key) {
+    const period = state.section0.granularity === 'month' ? 'month'
+                 : state.section0.granularity === 'day' ? 'day'
+                 : 'week';
+    const opt = breakdownOptionsForMetric(metric, period).find(x => x.key === key);
+    return opt ? opt.label : '总和';
+  }
+
+  function seriesLabelForMetric(metric, breakdownKey) {
+    return breakdownKey && breakdownKey !== 'all'
+      ? `${metric.label} · ${breakdownLabel(metric, breakdownKey)}`
+      : metric.label;
+  }
+
+  async function fetchFunnelSurfaceSeries(productId, metric, surface, startDate, endDate) {
+    const snapshots = await fetchPanelHistory(productId, 'funnel');
+    const surfaceMetric = metric.key === 'wishlist_adds' ? 'wishlist' : metric.key;
+    return snapshots
+      .filter(s => s && s.period_days === 7 && s.attribution === 'last-touch surface')
+      .filter(s => {
+        if (startDate && s.snapshot_date < startDate) return false;
+        if (endDate && s.snapshot_date > endDate) return false;
+        return Array.isArray(s.surface_totals);
+      })
+      .map(s => {
+        const row = s.surface_totals.find(x => x && x.surface === surface);
+        const y = row ? row[surfaceMetric] : null;
+        return y == null || Number.isNaN(Number(y)) ? null : { x: s.snapshot_date, y: Number(y), date: s.snapshot_date };
+      })
+      .filter(Boolean)
+      .sort((a, b) => String(a.x).localeCompare(String(b.x)));
+  }
+
+  async function fetchRevenueBreakdownSeries(productId, period, startDate, endDate, breakdownKey) {
+    const rows = await fetchShadowAll(productId, 'revenue', period, '');
+    const derive = breakdownKey === 'app'
+      ? m => (m.app_sales_revenue == null ? null : Number(m.app_sales_revenue) - Number(m.app_refunds || 0))
+      : m => (m.addon_revenue == null ? null : Number(m.addon_revenue) - Number(m.addon_refunds || 0));
+    return rows
+      .filter(r => {
+        if (startDate && r.date < startDate) return false;
+        if (endDate && r.date > endDate) return false;
+        const v = derive(r.metrics);
+        return v != null && !Number.isNaN(Number(v));
+      })
+      .map(r => ({ x: r.date, y: Number(derive(r.metrics)), date: r.date }));
+  }
+
+  async function fetchSection0Series(productId, metric, period, startDate, endDate) {
+    return {
+      metric,
+      breakdownKey: 'all',
+      seriesName: seriesLabelForMetric(metric, 'all'),
+      points: await fetchShadowSeries(productId, metric, period, startDate, endDate),
+    };
+  }
+
+  async function fetchSection0BreakdownSeries(productId, metric, period, startDate, endDate, breakdownKey) {
+    if (FUNNEL_SURFACE_METRICS.has(metric.key) && breakdownKey !== 'all' && period === 'week') {
+      return {
+        metric,
+        breakdownKey,
+        seriesName: seriesLabelForMetric(metric, breakdownKey),
+        points: await fetchFunnelSurfaceSeries(productId, metric, breakdownKey, startDate, endDate),
+      };
+    }
+    if (metric.key === 'total_revenue' && breakdownKey !== 'all') {
+      return {
+        metric,
+        breakdownKey,
+        seriesName: seriesLabelForMetric(metric, breakdownKey),
+        points: await fetchRevenueBreakdownSeries(productId, period, startDate, endDate, breakdownKey),
+      };
+    }
+    return fetchSection0Series(productId, metric, period, startDate, endDate);
+  }
+
+  async function fetchSection0SeriesSet(productId, metric, period, startDate, endDate) {
+    const base = await fetchSection0Series(productId, metric, period, startDate, endDate);
+    if (state.section0.splitMetricKey !== metric.key || !canSplitMetric(metric, period)) return [base];
+    const breakdowns = splitOptionsForMetric(metric, period);
+    const extra = await Promise.all(
+      breakdowns.map(opt => fetchSection0BreakdownSeries(productId, metric, period, startDate, endDate, opt.key))
+    );
+    return [base, ...extra];
   }
 
   /**
@@ -666,6 +990,7 @@
     new_users:           '#84cc16',  // lime
     paying_users_iap:    '#fbbf24',  // amber
     paying_users_copies: '#f59e0b',  // orange
+    wishlist_adds:       '#38bdf8',  // sky
     active_users:        '#8b5cf6',  // violet
     retained_7d:         '#ec4899',  // pink
     retained_30d:        '#a855f7',  // purple
@@ -678,6 +1003,529 @@
   function getProductType(productId) {
     const p = state.products.find(x => x.id === productId);
     return p && p.product_type ? p.product_type : 'paid';
+  }
+
+  function eventFormDefaults(productId) {
+    const editingId = state.section0.editingEventId;
+    const editing = editingId ? (state.eventsByProduct[productId] || []).find(ev => Number(ev.id) === Number(editingId)) : null;
+    const fallbackEnd = state.section0.rangeEnd || new Date().toISOString().slice(0, 10);
+    const fallbackStart = state.section0.rangeStart ? addDaysIso(state.section0.rangeStart, -6) : fallbackEnd;
+    return editing || {
+      title: '',
+      event_type: 'promotion',
+      start_date: fallbackStart,
+      end_date: fallbackEnd,
+      note: '',
+      color: '',
+    };
+  }
+
+  function isoMs(dateStr) {
+    return new Date(String(dateStr).slice(0, 10) + 'T12:00:00').getTime();
+  }
+
+  function weekWindowForPoint(point) {
+    const end = String(point.date || point.x || '').slice(0, 10);
+    return { start: addDaysIso(end, -6), end };
+  }
+
+  function pointOverlapsEvent(point, ev) {
+    const w = weekWindowForPoint(point);
+    return rangesOverlap(w.start, w.end, String(ev.start_date).slice(0, 10), String(ev.end_date).slice(0, 10));
+  }
+
+  function avgNumeric(values) {
+    const nums = values.filter(v => v != null && Number.isFinite(Number(v))).map(Number);
+    if (!nums.length) return null;
+    return nums.reduce((sum, v) => sum + v, 0) / nums.length;
+  }
+
+  function pctChange(eventAvg, baselineAvg) {
+    if (eventAvg == null || baselineAvg == null || !Number.isFinite(baselineAvg) || baselineAvg === 0) return null;
+    return (eventAvg / baselineAvg - 1) * 100;
+  }
+
+  function fmtImpactPct(v) {
+    if (v == null || !Number.isFinite(v)) return '—';
+    const sign = v > 0 ? '+' : '';
+    return `${sign}${Math.round(v)}%`;
+  }
+
+  function impactCellClass(v) {
+    if (v == null || !Number.isFinite(v)) return 'text-gray-500';
+    if (v >= 15) return 'text-emerald-300 font-semibold';
+    if (v <= -15) return 'text-red-300 font-semibold';
+    if (Math.abs(v) >= 8) return 'text-yellow-200';
+    return 'text-gray-400';
+  }
+
+  function impactMainAndVerdict(changes) {
+    const labels = {
+      reach: '曝光',
+      clicks: '点击',
+      conversions: '转化',
+      total_revenue: '收入',
+    };
+    const entries = Object.entries(changes).filter(([, v]) => v != null && Number.isFinite(v));
+    if (!entries.length) return { main: '数据不足', verdict: '基准不足' };
+    const maxAbs = entries.reduce((best, cur) => Math.abs(cur[1]) > Math.abs(best[1]) ? cur : best, entries[0]);
+    const [key, value] = maxAbs;
+    const reach = changes.reach;
+    const conversions = changes.conversions;
+    const revenue = changes.total_revenue;
+
+    if (Math.abs(value) < 10) return { main: '无明显变化', verdict: '影响较弱' };
+    if (revenue != null && revenue <= -15) return { main: '收入下降', verdict: '可能负向影响' };
+    if (revenue != null && revenue >= 15 && conversions != null && conversions >= 8) {
+      return { main: '收入提升', verdict: '明显有效' };
+    }
+    if (reach != null && reach >= 20 && (revenue == null || revenue < 5)) {
+      return { main: '曝光提升', verdict: '带来流量但没转收入' };
+    }
+    if (value > 0) return { main: `${labels[key] || '指标'}提升`, verdict: `${labels[key] || '指标'}变化明显` };
+    return { main: `${labels[key] || '指标'}下降`, verdict: '需要关注' };
+  }
+
+  function renderEventImpactShell0(productId) {
+    return `<div class="mt-3 pt-3 border-t border-gray-800">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div>
+          <div class="text-xs font-semibold text-gray-200">事件影响分析</div>
+          <div class="text-[11px] text-gray-500">基准：事件开始前 4 周，已排除其他事件覆盖周；变化值表示事件期间相对正常基准的差异。</div>
+        </div>
+      </div>
+      <div id="compare-0-event-impact" class="overflow-x-auto text-xs text-gray-400">
+        <div class="py-2 text-gray-500">等待图表数据加载…</div>
+      </div>
+    </div>`;
+  }
+
+  async function computeEventImpactRows0(productId, period) {
+    if (period !== 'week') return [];
+    const events = visibleEventsForProduct(productId);
+    if (!events.length) return [];
+
+    const metricKeys = ['reach', 'clicks', 'conversions', 'total_revenue'];
+    const wideStart = addDaysIso(events.reduce((min, ev) => String(ev.start_date) < min ? String(ev.start_date) : min, String(events[0].start_date)), -35);
+    const wideEnd = events.reduce((max, ev) => String(ev.end_date) > max ? String(ev.end_date) : max, String(events[0].end_date));
+    const seriesByMetric = {};
+    await Promise.all(metricKeys.map(async key => {
+      const metric = METRIC_BY_KEY[key];
+      seriesByMetric[key] = metric
+        ? (await fetchSection0Series(productId, metric, 'week', wideStart, wideEnd)).points
+        : [];
+    }));
+
+    return events.map(ev => {
+      const changes = {};
+      const samples = {};
+      for (const key of metricKeys) {
+        const points = seriesByMetric[key] || [];
+        const eventPoints = points.filter(p => pointOverlapsEvent(p, ev));
+        const baselineStart = addDaysIso(String(ev.start_date).slice(0, 10), -28);
+        const baselinePoints = points.filter(p => {
+          const w = weekWindowForPoint(p);
+          if (w.end >= String(ev.start_date).slice(0, 10)) return false;
+          if (w.end < baselineStart) return false;
+          return !events.some(other => Number(other.id) !== Number(ev.id) && pointOverlapsEvent(p, other));
+        });
+        const eventAvg = avgNumeric(eventPoints.map(p => p.y));
+        const baselineAvg = avgNumeric(baselinePoints.map(p => p.y));
+        changes[key] = pctChange(eventAvg, baselineAvg);
+        samples[key] = { event: eventPoints.length, baseline: baselinePoints.length };
+      }
+      const summary = impactMainAndVerdict(changes);
+      return { event: ev, changes, samples, ...summary };
+    });
+  }
+
+  function renderEventImpactRows0(rows) {
+    const host = document.getElementById('compare-0-event-impact');
+    if (!host) return;
+    if (!rows.length) {
+      host.innerHTML = '<div class="py-2 text-gray-500">Pixel Dungeon 当前没有可分析的可见事件。</div>';
+      return;
+    }
+    host.innerHTML = `<table class="min-w-full text-left border-collapse">
+      <thead class="text-[11px] text-gray-500 border-b border-gray-800">
+        <tr>
+          <th class="py-1.5 pr-3 font-medium">事件</th>
+          <th class="py-1.5 pr-3 font-medium">主要影响</th>
+          <th class="py-1.5 pr-3 font-medium text-right">曝光</th>
+          <th class="py-1.5 pr-3 font-medium text-right">点击</th>
+          <th class="py-1.5 pr-3 font-medium text-right">转化</th>
+          <th class="py-1.5 pr-3 font-medium text-right">收入</th>
+          <th class="py-1.5 pr-3 font-medium">判断</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(row => {
+          const ev = row.event;
+          const c = row.changes;
+          const date = `${escapeHtml(String(ev.start_date).slice(5))} → ${escapeHtml(String(ev.end_date).slice(5))}`;
+          const cell = key => `<td class="py-1.5 pr-3 text-right ${impactCellClass(c[key])}">${fmtImpactPct(c[key])}</td>`;
+          return `<tr class="border-b border-gray-900/80 hover:bg-gray-800/35">
+            <td class="py-1.5 pr-3 whitespace-nowrap">
+              <span class="inline-block h-2.5 w-2.5 rounded-sm mr-1" style="background:${eventColor(ev)}"></span>
+              <span class="text-gray-200">${escapeHtml(ev.title)}</span>
+              <span class="text-[11px] text-gray-500 ml-1">${date}</span>
+            </td>
+            <td class="py-1.5 pr-3 whitespace-nowrap text-gray-200">${escapeHtml(row.main)}</td>
+            ${cell('reach')}
+            ${cell('clicks')}
+            ${cell('conversions')}
+            ${cell('total_revenue')}
+            <td class="py-1.5 pr-3 whitespace-nowrap text-gray-300">${escapeHtml(row.verdict)}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+  }
+
+  async function renderEventImpactAnalysis0(productId, period) {
+    const host = document.getElementById('compare-0-event-impact');
+    if (!host) return;
+    if (period !== 'week') {
+      host.innerHTML = '<div class="py-2 text-gray-500">事件影响分析暂时使用周数据，请切换到按周查看。</div>';
+      return;
+    }
+    host.innerHTML = '<div class="py-2 text-gray-500">正在计算事件影响…</div>';
+    try {
+      const rows = await computeEventImpactRows0(productId, period);
+      renderEventImpactRows0(rows);
+    } catch (err) {
+      console.warn('[section0] event impact analysis failed:', err);
+      host.innerHTML = `<div class="py-2 text-red-300">事件影响分析失败: ${escapeHtml(err && err.message ? err.message : String(err))}</div>`;
+    }
+  }
+
+  async function fetchYoutubeVideos0(productId) {
+    if (!productId) {
+      state.section0.youtubeVideos = [];
+      return [];
+    }
+    const params = new URLSearchParams({ productId });
+    const res = await fetch(`${API}/youtube/videos?${params}`).then(r => r.json());
+    state.section0.youtubeVideos = res && res.ok && Array.isArray(res.data) ? res.data : [];
+    return state.section0.youtubeVideos;
+  }
+
+  function fmtPlainNumber(v) {
+    if (v == null || v === '' || Number.isNaN(Number(v))) return '—';
+    const n = Number(v);
+    if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return Math.round(n).toLocaleString();
+  }
+
+  function fmtPercentValue(v) {
+    if (v == null || v === '' || Number.isNaN(Number(v))) return '—';
+    const n = Number(v);
+    return `${n.toFixed(n % 1 === 0 ? 0 : 1)}%`;
+  }
+
+  function fmtDurationSec(v) {
+    if (v == null || v === '' || Number.isNaN(Number(v))) return '—';
+    const n = Math.round(Number(v));
+    const m = Math.floor(n / 60);
+    const s = String(n % 60).padStart(2, '0');
+    return m ? `${m}:${s}` : `${n}s`;
+  }
+
+  function videoWeekEnd(publishedAt, availableWeeks) {
+    const d = String(publishedAt).slice(0, 10);
+    return (availableWeeks || []).find(w => {
+      const start = weekStartFromEnd(w);
+      return d >= start && d <= w;
+    }) || d;
+  }
+
+  async function computeYoutubeImpactRows0(productId) {
+    const videos = state.section0.youtubeVideos || [];
+    if (!videos.length) return [];
+    const metricKeys = ['reach', 'clicks', 'conversions', 'total_revenue'];
+    const minDate = videos.reduce((min, v) => String(v.published_at) < min ? String(v.published_at) : min, String(videos[0].published_at));
+    const maxDate = videos.reduce((max, v) => String(v.published_at) > max ? String(v.published_at) : max, String(videos[0].published_at));
+    const wideStart = addDaysIso(minDate, -35);
+    const wideEnd = addDaysIso(maxDate, 14);
+    const seriesByMetric = {};
+    await Promise.all(metricKeys.map(async key => {
+      const metric = METRIC_BY_KEY[key];
+      seriesByMetric[key] = metric
+        ? (await fetchSection0Series(productId, metric, 'week', wideStart, wideEnd)).points
+        : [];
+    }));
+    return videos.map(video => {
+      const weekEnd = videoWeekEnd(video.published_at, state.availableWeeks0);
+      const changes = {};
+      for (const key of metricKeys) {
+        const points = seriesByMetric[key] || [];
+        const eventPoints = points.filter(p => p.x === weekEnd);
+        const baselineStart = addDaysIso(String(video.published_at).slice(0, 10), -28);
+        const baselinePoints = points.filter(p => {
+          const w = weekWindowForPoint(p);
+          if (w.end >= String(video.published_at).slice(0, 10)) return false;
+          if (w.end < baselineStart) return false;
+          return true;
+        });
+        changes[key] = pctChange(avgNumeric(eventPoints.map(p => p.y)), avgNumeric(baselinePoints.map(p => p.y)));
+      }
+      const summary = impactMainAndVerdict(changes);
+      return { video, weekEnd, changes, ...summary };
+    });
+  }
+
+  function renderYoutubePanel0(productId) {
+    return `<div class="mt-3 pt-3 border-t border-gray-800">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div>
+          <div class="text-xs font-semibold text-gray-200">YouTube 视频数据 <span class="text-[11px] text-blue-300">手动录入版</span></div>
+          <div class="text-[11px] text-gray-500">先记录视频发布时间和核心数据，用于和产品周数据一起分析。</div>
+        </div>
+      </div>
+      <form id="compare-0-youtube-form" class="grid grid-cols-1 md:grid-cols-12 gap-2 mb-3">
+        <input name="title" placeholder="视频标题" class="md:col-span-3 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="url" placeholder="YouTube 链接" class="md:col-span-3 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="published_at" type="date" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <select name="video_type" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+          <option value="promo">宣传片</option>
+          <option value="shorts">Shorts</option>
+          <option value="update">更新介绍</option>
+          <option value="kol">KOL/达人</option>
+          <option value="other">其他</option>
+        </select>
+        <button type="submit" class="md:col-span-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded px-3 py-1.5">添加视频</button>
+        <input name="views" type="number" min="0" placeholder="播放量" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="retention_rate" type="number" step="0.1" placeholder="留存率 %" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="avg_view_duration_sec" type="number" step="1" placeholder="平均观看秒数" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="likes" type="number" min="0" placeholder="点赞" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="comments" type="number" min="0" placeholder="评论" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="note" placeholder="备注，可选" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+      </form>
+      <div id="compare-0-youtube-analysis" class="overflow-x-auto text-xs text-gray-400">
+        <div class="py-2 text-gray-500">等待视频数据加载…</div>
+      </div>
+    </div>`;
+  }
+
+  function renderYoutubeRows0(rows) {
+    const host = document.getElementById('compare-0-youtube-analysis');
+    if (!host) return;
+    if (!rows.length) {
+      host.innerHTML = '<div class="py-2 text-gray-500">当前产品还没有 YouTube 视频记录。</div>';
+      return;
+    }
+    host.innerHTML = `<table class="min-w-full text-left border-collapse">
+      <thead class="text-[11px] text-gray-500 border-b border-gray-800">
+        <tr>
+          <th class="py-1.5 pr-3 font-medium">视频</th>
+          <th class="py-1.5 pr-3 font-medium">发布时间</th>
+          <th class="py-1.5 pr-3 font-medium text-right">播放量</th>
+          <th class="py-1.5 pr-3 font-medium text-right">留存率</th>
+          <th class="py-1.5 pr-3 font-medium text-right">均观</th>
+          <th class="py-1.5 pr-3 font-medium text-right">曝光</th>
+          <th class="py-1.5 pr-3 font-medium text-right">点击</th>
+          <th class="py-1.5 pr-3 font-medium text-right">转化</th>
+          <th class="py-1.5 pr-3 font-medium text-right">收入</th>
+          <th class="py-1.5 pr-3 font-medium">判断</th>
+          <th class="py-1.5 pr-3 font-medium"></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(row => {
+          const v = row.video;
+          const c = row.changes;
+          const title = v.url
+            ? `<a class="text-blue-300 hover:text-blue-200" href="${escapeHtml(v.url)}" target="_blank" rel="noreferrer">${escapeHtml(v.title)}</a>`
+            : `<span class="text-gray-200">${escapeHtml(v.title)}</span>`;
+          const cell = key => `<td class="py-1.5 pr-3 text-right ${impactCellClass(c[key])}">${fmtImpactPct(c[key])}</td>`;
+          return `<tr class="border-b border-gray-900/80 hover:bg-gray-800/35">
+            <td class="py-1.5 pr-3 min-w-[180px]">${title}<div class="text-[11px] text-gray-500">${escapeHtml(v.video_type || 'promo')}</div></td>
+            <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(v.published_at)}<div class="text-[11px] text-gray-500">产品周 ${escapeHtml(row.weekEnd)}</div></td>
+            <td class="py-1.5 pr-3 text-right">${fmtPlainNumber(v.views)}</td>
+            <td class="py-1.5 pr-3 text-right">${fmtPercentValue(v.retention_rate)}</td>
+            <td class="py-1.5 pr-3 text-right">${fmtDurationSec(v.avg_view_duration_sec)}</td>
+            ${cell('reach')}
+            ${cell('clicks')}
+            ${cell('conversions')}
+            ${cell('total_revenue')}
+            <td class="py-1.5 pr-3 whitespace-nowrap text-gray-300">${escapeHtml(row.verdict)}</td>
+            <td class="py-1.5 pr-3 text-right"><button type="button" class="compare-0-youtube-delete text-[11px] text-red-300 hover:text-red-200" data-id="${v.id}">删除</button></td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+    host.querySelectorAll('.compare-0-youtube-delete').forEach(el => {
+      el.addEventListener('click', () => deleteYoutubeVideo0(Number(el.getAttribute('data-id'))));
+    });
+  }
+
+  async function renderYoutubeAnalysis0(productId, period) {
+    const host = document.getElementById('compare-0-youtube-analysis');
+    if (!host) return;
+    if (period !== 'week') {
+      host.innerHTML = '<div class="py-2 text-gray-500">YouTube 影响分析暂时使用周数据，请切换到按周查看。</div>';
+      return;
+    }
+    host.innerHTML = '<div class="py-2 text-gray-500">正在计算 YouTube 视频影响…</div>';
+    try {
+      const rows = await computeYoutubeImpactRows0(productId);
+      renderYoutubeRows0(rows);
+    } catch (err) {
+      console.warn('[section0] youtube analysis failed:', err);
+      host.innerHTML = `<div class="py-2 text-red-300">YouTube 分析失败: ${escapeHtml(err && err.message ? err.message : String(err))}</div>`;
+    }
+  }
+
+  async function saveYoutubeVideo0(formEl) {
+    const productId = state.section0.productId;
+    const formData = new FormData(formEl);
+    const payload = {
+      product_id: productId,
+      title: String(formData.get('title') || '').trim(),
+      url: String(formData.get('url') || '').trim(),
+      published_at: String(formData.get('published_at') || ''),
+      metric_date: String(formData.get('published_at') || ''),
+      video_type: String(formData.get('video_type') || 'promo'),
+      views: String(formData.get('views') || ''),
+      retention_rate: String(formData.get('retention_rate') || ''),
+      avg_view_duration_sec: String(formData.get('avg_view_duration_sec') || ''),
+      likes: String(formData.get('likes') || ''),
+      comments: String(formData.get('comments') || ''),
+      note: String(formData.get('note') || '').trim(),
+    };
+    if (!payload.title || !payload.published_at) {
+      alert('请填写视频标题和发布时间。');
+      return;
+    }
+    const res = await fetch(`${API}/youtube/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+    if (!res.ok) {
+      alert(res.error || '视频保存失败');
+      return;
+    }
+    formEl.reset();
+    await fetchYoutubeVideos0(productId);
+    renderYoutubeAnalysis0(productId, state.section0.granularity === 'week' ? 'week' : state.section0.granularity);
+  }
+
+  async function deleteYoutubeVideo0(id) {
+    if (!window.confirm('删除这条 YouTube 视频记录？')) return;
+    const res = await fetch(`${API}/youtube/videos/${id}`, { method: 'DELETE' }).then(r => r.json());
+    if (!res.ok) {
+      alert(res.error || '删除失败');
+      return;
+    }
+    await fetchYoutubeVideos0(state.section0.productId);
+    renderYoutubeAnalysis0(state.section0.productId, state.section0.granularity === 'week' ? 'week' : state.section0.granularity);
+  }
+
+  function renderEventPanel0(productId) {
+    const events = state.eventsByProduct[productId] || [];
+    const form = eventFormDefaults(productId);
+    const isEditing = !!state.section0.editingEventId;
+    const typeOptions = Object.entries(EVENT_TYPE_META).map(([value, meta]) =>
+      `<option value="${value}" ${form.event_type === value ? 'selected' : ''}>${meta.label}</option>`
+    ).join('');
+    const eventRows = events.length ? events.map(ev => {
+      const color = eventColor(ev);
+      const checked = state.section0.hiddenEventIds.has(Number(ev.id)) ? '' : 'checked';
+      const note = ev.note ? `<div class="text-[11px] text-gray-500 mt-0.5 truncate">${escapeHtml(ev.note)}</div>` : '';
+      return `<div class="flex items-start gap-2 rounded border border-gray-800 bg-gray-950/40 px-2 py-1.5">
+        <input type="checkbox" class="compare-0-event-visible mt-1 accent-blue-500" data-id="${ev.id}" ${checked}>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-1">
+            <span class="inline-block h-2.5 w-2.5 rounded-sm" style="background:${color}"></span>
+            <span class="text-xs text-gray-200 font-medium truncate">${escapeHtml(ev.title)}</span>
+            <span class="text-[11px] text-gray-500">${escapeHtml(eventTypeLabel(ev.event_type))}</span>
+          </div>
+          <div class="text-[11px] text-gray-400">${escapeHtml(ev.start_date)} → ${escapeHtml(ev.end_date)}</div>
+          ${note}
+        </div>
+        <button type="button" class="compare-0-event-edit text-[11px] text-blue-300 hover:text-blue-200" data-id="${ev.id}">编辑</button>
+        <button type="button" class="compare-0-event-delete text-[11px] text-red-300 hover:text-red-200" data-id="${ev.id}">删除</button>
+      </div>`;
+    }).join('') : '<div class="text-xs text-gray-500 py-2">当前产品还没有事件标注。</div>';
+
+    return `<div class="mt-3 pt-3 border-t border-gray-800">
+      <div class="flex items-center justify-between gap-3 mb-2">
+        <div>
+          <div class="text-xs font-semibold text-gray-200">事件标注</div>
+          <div class="text-[11px] text-gray-500">${isReadonlySnapshot() ? '稳定链接中会保存在当前浏览器。' : '勾选后会在图表中显示对应时间段。'}</div>
+        </div>
+        ${isEditing ? '<button type="button" id="compare-0-event-cancel" class="text-xs text-gray-400 hover:text-gray-200">取消编辑</button>' : ''}
+      </div>
+      <form id="compare-0-event-form" class="grid grid-cols-1 md:grid-cols-12 gap-2 mb-3">
+        <input name="title" value="${escapeHtml(form.title || '')}" placeholder="事件名称，如 5月促销"
+          class="md:col-span-3 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <select name="event_type" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+          ${typeOptions}
+        </select>
+        <input name="start_date" type="date" value="${escapeHtml(form.start_date || '')}"
+          class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="end_date" type="date" value="${escapeHtml(form.end_date || '')}"
+          class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <input name="color" type="color" value="${escapeHtml(form.color || eventColor(form))}"
+          class="md:col-span-1 h-8 bg-gray-800 border border-gray-700 rounded px-1">
+        <button type="submit"
+          class="md:col-span-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded px-3 py-1.5">
+          ${isEditing ? '保存事件' : '添加事件'}
+        </button>
+        <input name="note" value="${escapeHtml(form.note || '')}" placeholder="说明，可选"
+          class="md:col-span-12 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+      </form>
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">${eventRows}</div>
+      ${renderEventImpactShell0(productId)}
+    </div>`;
+  }
+
+  async function saveEvent0(formEl) {
+    const productId = state.section0.productId;
+    const formData = new FormData(formEl);
+    const payload = {
+      product_id: productId,
+      title: String(formData.get('title') || '').trim(),
+      event_type: String(formData.get('event_type') || 'other'),
+      start_date: String(formData.get('start_date') || ''),
+      end_date: String(formData.get('end_date') || ''),
+      color: String(formData.get('color') || ''),
+      note: String(formData.get('note') || '').trim(),
+    };
+    if (!payload.title || !payload.start_date || !payload.end_date) {
+      alert('请填写事件名称、开始日期和结束日期。');
+      return;
+    }
+    const editingId = state.section0.editingEventId;
+    if (isReadonlySnapshot() || Number(editingId) < 0) {
+      state.eventsByProduct[productId] = upsertLocalEvent(productId, payload, editingId);
+      state.section0.editingEventId = null;
+      renderControls0();
+      renderCharts0();
+      return;
+    }
+    const res = await fetch(editingId ? `${API}/events/${editingId}` : `${API}/events`, {
+      method: editingId ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+    if (!res.ok) {
+      if (isReadonlyMutationError(res)) {
+        state.eventsByProduct[productId] = upsertLocalEvent(productId, payload, editingId);
+        state.section0.editingEventId = null;
+        renderControls0();
+        renderCharts0();
+        return;
+      }
+      alert(res.error || '事件保存失败');
+      return;
+    }
+    state.section0.editingEventId = null;
+    await fetchProductEvents(productId, true);
+    renderControls0();
+    renderCharts0();
   }
 
   function renderControls0() {
@@ -702,18 +1550,41 @@
       state.section0.selectedMetricKeys = ['reach', 'conversions', 'active_users']
         .filter(k => METRIC_BY_KEY[k] && METRIC_BY_KEY[k].applies.includes(productType));
     }
+    if (state.section0.splitMetricKey && !state.section0.selectedMetricKeys.includes(state.section0.splitMetricKey)) {
+      state.section0.splitMetricKey = null;
+    }
 
     const applicable = METRICS.filter(m => m.applies.includes(productType));
     const grouped = {
       funnel: applicable.filter(m => m.group === 'funnel'),
       lifecycle: applicable.filter(m => m.group === 'lifecycle'),
     };
-    const metricCheckbox = m => `
-      <label class="inline-flex items-center gap-1 text-xs px-2 py-1 bg-gray-800 rounded cursor-pointer hover:bg-gray-700">
-        <input type="checkbox" class="compare-0-metric" data-key="${m.key}"
-               ${state.section0.selectedMetricKeys.includes(m.key) ? 'checked' : ''} />
-        <span class="text-gray-200">${escapeHtml(m.label)}</span>
-      </label>`;
+    const period = state.section0.granularity === 'month' ? 'month'
+                 : state.section0.granularity === 'day' ? 'day'
+                 : 'week';
+    const metricControl = m => {
+      const selected = state.section0.selectedMetricKeys.includes(m.key);
+      const canSplit = selected && canSplitMetric(m, period);
+      const splitActive = state.section0.splitMetricKey === m.key && canSplit;
+      const splitNames = splitOptionsForMetric(m, period).map(opt => opt.label).join(' / ');
+      const splitButton = selected && breakdownOptionsForMetric(m, period).length > 1
+        ? `<div class="flex items-center gap-1 mt-1 pl-5">
+            <button type="button"
+              class="compare-0-split text-[11px] rounded px-2 py-0.5 ${canSplit ? (splitActive ? 'bg-blue-600 text-white' : 'bg-gray-900 text-gray-400 hover:text-gray-100 hover:bg-gray-700') : 'bg-gray-900 text-gray-600 cursor-not-allowed'}"
+              data-key="${m.key}" ${canSplit ? '' : 'disabled'}>
+              ${splitActive ? '已拆分' : '拆分'}
+            </button>
+            ${splitActive ? `<span class="text-[11px] text-gray-500">总和 + ${escapeHtml(splitNames)}</span>` : ''}
+          </div>`
+        : '';
+      return `<div class="rounded bg-gray-800/70 px-2 py-1">
+        <label class="inline-flex items-center gap-1 text-xs cursor-pointer">
+          <input type="checkbox" class="compare-0-metric" data-key="${m.key}" ${selected ? 'checked' : ''} />
+          <span class="text-gray-200">${escapeHtml(m.label)}</span>
+        </label>
+        ${splitButton}
+      </div>`;
+    };
 
     host.innerHTML = `
       <div class="flex flex-wrap items-center gap-3 mb-3">
@@ -729,13 +1600,14 @@
       </div>
       <div class="mb-2">
         <div class="text-xs text-gray-500 mb-1">funnel · 曝光转化漏斗</div>
-        <div class="flex flex-wrap gap-1">${grouped.funnel.map(metricCheckbox).join('')}</div>
+        <div class="flex flex-wrap gap-1">${grouped.funnel.map(metricControl).join('')}</div>
       </div>
       <div class="mb-3">
         <div class="text-xs text-gray-500 mb-1">lifecycle · 活跃留存变现</div>
-        <div class="flex flex-wrap gap-1">${grouped.lifecycle.map(metricCheckbox).join('')}</div>
+        <div class="flex flex-wrap gap-1">${grouped.lifecycle.map(metricControl).join('')}</div>
       </div>
       ${renderRangeRow('compare-0', state.availableWeeks0, state.section0.rangeStart, state.section0.rangeEnd)}
+      ${renderEventPanel0(productId)}
     `;
 
     host.querySelector('#compare-0-product').addEventListener('change', e => {
@@ -743,6 +1615,12 @@
       // Reset range so it re-derives from the new product's available weeks
       state.section0.rangeStart = null;
       state.section0.rangeEnd = null;
+      state.section0.hiddenEventIds = new Set();
+      state.section0.editingEventId = null;
+      state.section0.splitMetricKey = null;
+      state.section0.selectedCommentContext = null;
+      state.section0.comments = [];
+      state.section0.youtubeVideos = [];
       renderControls0();
       renderCharts0();
     });
@@ -752,6 +1630,17 @@
         const set = new Set(state.section0.selectedMetricKeys);
         if (el.checked) set.add(key); else set.delete(key);
         state.section0.selectedMetricKeys = [...set];
+        if (!el.checked && state.section0.splitMetricKey === key) state.section0.splitMetricKey = null;
+        if (!el.checked && state.section0.selectedCommentContext?.metric_key === key) state.section0.selectedCommentContext = null;
+        renderControls0();
+        renderCharts0();
+      });
+    });
+    host.querySelectorAll('.compare-0-split').forEach(el => {
+      el.addEventListener('click', () => {
+        if (el.disabled) return;
+        const key = el.getAttribute('data-key');
+        state.section0.splitMetricKey = state.section0.splitMetricKey === key ? null : key;
         renderControls0();
         renderCharts0();
       });
@@ -759,6 +1648,7 @@
     host.querySelectorAll('.compare-0-gran').forEach(el => {
       el.addEventListener('click', () => {
         state.section0.granularity = el.getAttribute('data-gran');
+        if (state.section0.granularity !== 'week') state.section0.selectedCommentContext = null;
         renderControls0();
         renderCharts0();
       });
@@ -769,6 +1659,75 @@
       renderControls0();
       renderCharts0();
     });
+    const eventForm = host.querySelector('#compare-0-event-form');
+    if (eventForm) {
+      eventForm.addEventListener('submit', e => {
+        e.preventDefault();
+        saveEvent0(eventForm);
+      });
+    }
+    const youtubeForm = host.querySelector('#compare-0-youtube-form');
+    if (youtubeForm) {
+      youtubeForm.addEventListener('submit', e => {
+        e.preventDefault();
+        saveYoutubeVideo0(youtubeForm);
+      });
+    }
+    const cancelEdit = host.querySelector('#compare-0-event-cancel');
+    if (cancelEdit) {
+      cancelEdit.addEventListener('click', () => {
+        state.section0.editingEventId = null;
+        renderControls0();
+      });
+    }
+    host.querySelectorAll('.compare-0-event-visible').forEach(el => {
+      el.addEventListener('change', () => {
+        const id = Number(el.getAttribute('data-id'));
+        if (el.checked) state.section0.hiddenEventIds.delete(id);
+        else state.section0.hiddenEventIds.add(id);
+        renderCharts0();
+      });
+    });
+    host.querySelectorAll('.compare-0-event-edit').forEach(el => {
+      el.addEventListener('click', () => {
+        state.section0.editingEventId = Number(el.getAttribute('data-id'));
+        renderControls0();
+      });
+    });
+    host.querySelectorAll('.compare-0-event-delete').forEach(el => {
+      el.addEventListener('click', async () => {
+        const id = Number(el.getAttribute('data-id'));
+        if (!window.confirm('删除这个事件标注？')) return;
+        if (isReadonlySnapshot() || id < 0) {
+          deleteLocalEvent(state.section0.productId, id);
+          state.section0.hiddenEventIds.delete(id);
+          if (state.section0.editingEventId === id) state.section0.editingEventId = null;
+          refreshLocalEvents(state.section0.productId);
+          renderControls0();
+          renderCharts0();
+          return;
+        }
+        const res = await fetch(`${API}/events/${id}`, { method: 'DELETE' }).then(r => r.json());
+        if (!res.ok) {
+          if (isReadonlyMutationError(res)) {
+            deleteLocalEvent(state.section0.productId, id);
+            state.section0.hiddenEventIds.delete(id);
+            if (state.section0.editingEventId === id) state.section0.editingEventId = null;
+            refreshLocalEvents(state.section0.productId);
+            renderControls0();
+            renderCharts0();
+            return;
+          }
+          alert(res.error || '删除失败');
+          return;
+        }
+        state.section0.hiddenEventIds.delete(id);
+        if (state.section0.editingEventId === id) state.section0.editingEventId = null;
+        await fetchProductEvents(state.section0.productId, true);
+        renderControls0();
+        renderCharts0();
+      });
+    });
   }
 
   async function renderCharts0() {
@@ -777,6 +1736,7 @@
     if (!host) return;
     const productId = state.section0.productId;
     if (!productId) { host.innerHTML = ''; if (tableHost) tableHost.innerHTML = ''; return; }
+    await fetchProductEvents(productId).catch(err => console.warn('[section0] events fetch failed:', err));
 
     // Use a "spine" metric (active_users) to derive the available weeks dropdown.
     const spineMetric = METRIC_BY_KEY['active_users'];
@@ -812,19 +1772,31 @@
     const period = state.section0.granularity === 'month' ? 'month'
                  : state.section0.granularity === 'day'   ? 'day'
                  : 'week';
+    renderEventImpactAnalysis0(productId, period);
+    if (period === 'week') {
+      await fetchComments0(productId).catch(err => {
+        console.warn('[section0] comments fetch failed:', err);
+        state.section0.comments = [];
+      });
+    } else {
+      state.section0.comments = [];
+      state.section0.selectedCommentContext = null;
+    }
 
     // Fetch all selected metrics in parallel (cached after first load).
+    // The active split metric expands into total + breakdown lines; all other
+    // metrics stay single-line so the chart remains readable.
     // Catch any individual-metric error so one bad metric doesn't break the
     // whole render — the failing metric just renders as an empty line.
     let metricsData;
     try {
-      metricsData = await Promise.all(selectedMetrics.map(async m => ({
-        metric: m,
-        points: await fetchShadowSeries(productId, m, period, state.section0.rangeStart, state.section0.rangeEnd).catch(err => {
+      const metricSets = await Promise.all(selectedMetrics.map(async m => (
+        fetchSection0SeriesSet(productId, m, period, state.section0.rangeStart, state.section0.rangeEnd).catch(err => {
           console.warn(`[section0] fetch failed for ${m.key}:`, err);
-          return [];
-        }),
-      })));
+          return [{ metric: m, breakdownKey: 'all', seriesName: seriesLabelForMetric(m, 'all'), points: [] }];
+        })
+      )));
+      metricsData = metricSets.flat();
     } catch (err) {
       console.error('[section0] render failed:', err);
       host.innerHTML = `<div class="text-sm text-red-400 text-center py-12">加载失败: ${escapeHtml(err && err.message ? err.message : String(err))}</div>`;
@@ -843,32 +1815,49 @@
 
     // Build normalized series (% of max for each metric, so all share 0-100 Y axis).
     // Stash the raw value as ECharts data {value, raw} so tooltip can show both.
-    const series = metricsData.map(({ metric, points }) => {
+    const series = metricsData.map(({ metric, breakdownKey, seriesName, points }) => {
       const byX = new Map(points.map(p => [p.x, p.y]));
       const raws = xs.map(x => byX.has(x) ? byX.get(x) : null);
       const nonNull = raws.filter(v => v != null && Number.isFinite(v));
       const max = nonNull.length ? Math.max(...nonNull.map(Math.abs)) : 0;
       const normed = raws.map(v => (v == null || !max) ? null : (v / max) * 100);
-      const data = normed.map((v, i) => ({ value: v, raw: raws[i] }));
+      const data = normed.map((v, i) => ({ value: [xs[i], v], raw: raws[i], date: xs[i] }));
       const color = METRIC_COLORS[metric.key] || '#94a3b8';
+      const isBreakdown = seriesName !== metric.label;
+      const isSearch = seriesName.endsWith('· Search');
+      const isStore = seriesName.endsWith('· Store');
       return {
-        name: metric.label,
+        name: seriesName,
         metricKey: metric.key,
+        breakdownKey: breakdownKey || 'all',
         type: 'line',
         data,
         connectNulls: true,
         smooth: true,
         symbol: 'circle',
         symbolSize: 4,
-        itemStyle: { color },
-        lineStyle: { color, width: 2 },
+        itemStyle: { color, opacity: isBreakdown ? 0.85 : 1 },
+        lineStyle: {
+          color,
+          width: isBreakdown ? 2 : 3,
+          type: isSearch ? 'dashed' : 'solid',
+          opacity: isStore ? 0.85 : 1,
+        },
+        emphasis: {
+          lineStyle: { width: isBreakdown ? 4 : 5 },
+          itemStyle: { borderColor: '#ffffff', borderWidth: 2 },
+        },
       };
     });
-
-    const xa = buildCompareXAxes(xs, { fontSize: 11 });
-    const xAxes = Array.isArray(xa.xAxis)
-      ? xa.xAxis.map(x => ({ ...x, axisLabel: { color: '#64748b', fontSize: 11, ...(x.axisLabel || {}) } }))
-      : { ...xa.xAxis, axisLabel: { color: '#64748b', fontSize: 11, ...(xa.xAxis.axisLabel || {}) } };
+    const xa = buildTimeXAxis(xs, period);
+    const markAreas = eventMarkAreas(productId, xa.extent);
+    if (markAreas.length && series.length) {
+      series[0].markArea = {
+        silent: false,
+        emphasis: { disabled: true },
+        data: markAreas,
+      };
+    }
 
     host.innerHTML = '';
     const chart = echarts.init(host, null, { renderer: 'canvas' });
@@ -883,9 +1872,10 @@
           if (!Array.isArray(params) || !params.length) return '';
           const head = `<div style="margin-bottom:4px;color:#cbd5e1;font-size:11px">${params[0].axisValueLabel ?? params[0].name ?? ''}</div>`;
           const body = params.map(s => {
-            const m = METRIC_BY_KEY[s.seriesName] || selectedMetrics.find(x => x.label === s.seriesName);
+            const m = (metricsData[s.seriesIndex] && metricsData[s.seriesIndex].metric) || selectedMetrics.find(x => x.label === s.seriesName);
             const raw = s.data && s.data.raw != null ? fmtMetricValue(m, s.data.raw) : '—';
-            const pct = s.value != null ? `${Math.round(s.value)}%` : '—';
+            const pctValue = Array.isArray(s.value) ? s.value[1] : s.value;
+            const pct = pctValue != null ? `${Math.round(pctValue)}%` : '—';
             return `${s.marker}${escapeHtml(s.seriesName)}: <b>${raw}</b> <span style="color:#94a3b8">(${pct} of max)</span>`;
           }).join('<br/>');
           return head + body;
@@ -896,8 +1886,8 @@
         textStyle: { color: '#cbd5e1' },
         pageTextStyle: { color: '#94a3b8' },
       },
-      grid: { left: 56, right: 24, top: 40, bottom: 36 + (xa.extraGridBottom || 0), containLabel: true },
-      xAxis: xAxes,
+      grid: { left: 56, right: 24, top: markAreas.length ? 58 : 40, bottom: 36 + (xa.extraGridBottom || 0), containLabel: true },
+      xAxis: xa.xAxis,
       yAxis: {
         type: 'value',
         min: 0,
@@ -918,12 +1908,13 @@
     }
     // Show most recent 12 dates (descending for readability — newest at top)
     const orderedXs = [...xs].reverse().slice(0, 12);
+    const canComment = state.section0.granularity === 'week';
     let html = `<table class="w-full text-left text-gray-300">
       <thead><tr class="border-b border-gray-800">
         <th class="py-1 pr-2">日期/周</th>
         ${metricsData.map(d => {
           const color = METRIC_COLORS[d.metric.key] || '#9ca3af';
-          return `<th class="py-1 pr-2 whitespace-nowrap" style="color: ${color}">${escapeHtml(d.metric.label)}</th>`;
+          return `<th class="py-1 pr-2 whitespace-nowrap" style="color: ${color}">${escapeHtml(d.seriesName || d.metric.label)}</th>`;
         }).join('')}
       </tr></thead><tbody>`;
     for (const x of orderedXs) {
@@ -931,15 +1922,494 @@
         <td class="py-1 pr-2 text-gray-500 whitespace-nowrap">${x}</td>
         ${metricsData.map(d => {
           const pt = d.points.find(p => p.x === x);
-          return `<td class="py-1 pr-2 whitespace-nowrap">${pt ? fmtMetricValue(d.metric, pt.y) : '—'}</td>`;
+          const dim = commentDimensionForSeries0(d);
+          const count = canComment ? commentCountForMetricCell0(x, d.metric.key, dim.type, dim.value) : 0;
+          const selected = state.section0.selectedCommentContext
+            && state.section0.selectedCommentContext.week_end === x
+            && state.section0.selectedCommentContext.metric_key === d.metric.key
+            && state.section0.selectedCommentContext.dimension_type === dim.type
+            && state.section0.selectedCommentContext.dimension_value === dim.value;
+          const cls = canComment
+            ? `compare-0-comment-cell cursor-pointer hover:bg-gray-800/70 ${selected ? 'bg-blue-950/45 ring-1 ring-blue-600/60' : ''}`
+            : '';
+          const attrs = canComment
+            ? `data-week-end="${x}" data-metric-key="${d.metric.key}" data-series-name="${escapeHtml(d.seriesName || d.metric.label)}" data-dimension-type="${dim.type}" data-dimension-value="${dim.value}" data-value="${pt ? Number(pt.y) : ''}"`
+            : '';
+          const badge = count ? `<span class="ml-1 inline-flex items-center rounded bg-blue-600/80 px-1 text-[10px] text-white">${count}</span>` : '';
+          return `<td class="py-1 pr-2 whitespace-nowrap ${cls}" ${attrs}>${pt ? fmtMetricValue(d.metric, pt.y) : '—'}${badge}</td>`;
         }).join('')}
       </tr>`;
     }
     html += '</tbody></table>';
+    html += canComment ? renderCommentPanel0() : `<div class="mt-3 rounded border border-gray-800 bg-gray-950/30 p-3 text-xs text-gray-500">
+      周数据评论只在“按周”的单产品多指标对比中启用。
+    </div>`;
     host.innerHTML = html;
+
+    host.querySelectorAll('.compare-0-comment-cell').forEach(el => {
+      el.addEventListener('click', () => {
+        const metricKey = el.getAttribute('data-metric-key');
+        const weekEnd = el.getAttribute('data-week-end');
+        state.section0.selectedCommentContext = {
+          product_id: state.section0.productId,
+          week_start: weekStartFromEnd(weekEnd),
+          week_end: weekEnd,
+          metric_key: metricKey,
+          dimension_type: el.getAttribute('data-dimension-type') || 'total',
+          dimension_value: el.getAttribute('data-dimension-value') || 'all',
+          series_name: el.getAttribute('data-series-name') || metricKey,
+          data_value: el.getAttribute('data-value') === '' ? null : Number(el.getAttribute('data-value')),
+        };
+        drawTable0(host, xs, metricsData);
+      });
+    });
+    const form = host.querySelector('#compare-0-comment-form');
+    if (form) {
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        saveComment0(form);
+      });
+      form.querySelector('select[name="dimension"]')?.addEventListener('change', e => {
+        const ctx = state.section0.selectedCommentContext;
+        if (!ctx) return;
+        const [dimension_type, dimension_value] = String(e.target.value || 'total|all').split('|');
+        state.section0.selectedCommentContext = { ...ctx, dimension_type, dimension_value };
+        drawTable0(host, xs, metricsData);
+      });
+    }
+    host.querySelectorAll('.compare-0-comment-delete').forEach(el => {
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        deleteComment0(Number(el.getAttribute('data-id')));
+      });
+    });
+    host.querySelectorAll('.compare-0-comment-hover').forEach(el => {
+      el.addEventListener('mouseenter', () => {
+        highlightCommentOnChart0(
+          el.getAttribute('data-metric-key'),
+          el.getAttribute('data-week-end'),
+          el.getAttribute('data-dimension-type') || 'total',
+          el.getAttribute('data-dimension-value') || 'all',
+        );
+      });
+      el.addEventListener('mouseleave', clearCommentHighlight0);
+    });
   }
 
   // ── Section A: cross-product, same-dimension ────────────────────────────────
+
+  const COMMENT_PROBLEM_LABELS = {
+    growth: '增长',
+    decline: '下滑',
+    anomaly: '异常',
+    promotion_effect: '促销影响',
+    advertising_effect: '广告影响',
+    release_effect: '版本影响',
+    other: '其他',
+  };
+
+  const COMMENT_DIMENSION_OPTIONS = [
+    { type: 'total', value: 'all', label: '总和' },
+    { type: 'surface', value: 'Store', label: 'Store' },
+    { type: 'surface', value: 'Search', label: 'Search' },
+    { type: 'revenue_component', value: 'app', label: 'App 本体' },
+    { type: 'revenue_component', value: 'addon', label: 'Add-on' },
+    { type: 'custom', value: 'custom', label: '自定义/其他' },
+  ];
+
+  function commentContextKey(pid, weekEnd, metricKey, dimensionType = 'total', dimensionValue = 'all') {
+    return `${pid}|${weekEnd}|${metricKey}|${dimensionType}|${dimensionValue}`;
+  }
+
+  function weekStartFromEnd(weekEnd) {
+    return addDaysIso(String(weekEnd).slice(0, 10), -6);
+  }
+
+  function commentsForContext(pid, weekEnd, metricKey, dimensionType = 'total', dimensionValue = 'all') {
+    return (state.sectionA.comments || []).filter(c =>
+      c.product_id === pid &&
+      c.week_end === weekEnd &&
+      c.metric_key === metricKey &&
+      c.dimension_type === dimensionType &&
+      c.dimension_value === dimensionValue
+    );
+  }
+
+  function commentsForContext0(weekEnd, metricKey, dimensionType = 'total', dimensionValue = 'all') {
+    const productId = state.section0.productId;
+    return (state.section0.comments || []).filter(c =>
+      c.product_id === productId &&
+      c.week_end === weekEnd &&
+      c.metric_key === metricKey &&
+      c.dimension_type === dimensionType &&
+      c.dimension_value === dimensionValue
+    );
+  }
+
+  function commentCountForCell(pid, weekEnd, metricKey) {
+    return (state.sectionA.comments || []).filter(c =>
+      c.product_id === pid && c.week_end === weekEnd && c.metric_key === metricKey
+    ).length;
+  }
+
+  function commentCountForMetricCell0(weekEnd, metricKey, dimensionType = 'total', dimensionValue = 'all') {
+    const productId = state.section0.productId;
+    return (state.section0.comments || []).filter(c =>
+      c.product_id === productId &&
+      c.week_end === weekEnd &&
+      c.metric_key === metricKey &&
+      c.dimension_type === dimensionType &&
+      c.dimension_value === dimensionValue
+    ).length;
+  }
+
+  function commentDimensionForSeries0(d) {
+    const key = d.breakdownKey || 'all';
+    if (key === 'Store' || key === 'Search') return { type: 'surface', value: key };
+    if (key === 'app') return { type: 'revenue_component', value: 'app' };
+    if (key === 'addon') return { type: 'revenue_component', value: 'addon' };
+    return { type: 'total', value: 'all' };
+  }
+
+  function breakdownKeyFromCommentDimension(dimensionType, dimensionValue) {
+    if (dimensionType === 'surface') return dimensionValue;
+    if (dimensionType === 'revenue_component') return dimensionValue;
+    return 'all';
+  }
+
+  function highlightCommentOnChart0(metricKey, weekEnd, dimensionType, dimensionValue) {
+    const dom = document.getElementById('compare-0-chart');
+    const chart = dom && echarts.getInstanceByDom(dom);
+    if (!chart) return;
+    const opt = chart.getOption();
+    const targetBreakdown = breakdownKeyFromCommentDimension(dimensionType, dimensionValue);
+    const series = opt.series || [];
+    const seriesIndex = series.findIndex(s => s.metricKey === metricKey && (s.breakdownKey || 'all') === targetBreakdown);
+    if (seriesIndex < 0) return;
+    const data = series[seriesIndex].data || [];
+    const dataIndex = data.findIndex(d => (d && (d.date || (Array.isArray(d.value) ? d.value[0] : null))) === weekEnd);
+    if (dataIndex < 0) return;
+    const target = series[seriesIndex];
+    const style = Array.isArray(target.lineStyle) ? target.lineStyle[0] : (target.lineStyle || {});
+    const item = Array.isArray(target.itemStyle) ? target.itemStyle[0] : (target.itemStyle || {});
+    const color = style.color || item.color || METRIC_COLORS[metricKey] || '#60a5fa';
+    const segment = dataIndex > 0 ? [data[dataIndex - 1], data[dataIndex]] : [data[dataIndex]];
+    chart.setOption({
+      series: [{
+        id: 'comment-hover-segment-0',
+        name: '评论对应周',
+        type: 'line',
+        data: segment,
+        smooth: false,
+        connectNulls: false,
+        showSymbol: true,
+        symbol: 'circle',
+        symbolSize: 8,
+        silent: true,
+        z: 50,
+        lineStyle: { color, width: 7, type: style.type || 'solid', opacity: 0.95 },
+        itemStyle: { color, borderColor: '#ffffff', borderWidth: 2 },
+        emphasis: { disabled: true },
+      }],
+    });
+  }
+
+  function clearCommentHighlight0() {
+    const dom = document.getElementById('compare-0-chart');
+    const chart = dom && echarts.getInstanceByDom(dom);
+    if (!chart) return;
+    chart.dispatchAction({ type: 'hideTip' });
+    chart.setOption({
+      series: [{
+        id: 'comment-hover-segment-0',
+        data: [],
+      }],
+    });
+  }
+
+  function highlightCommentOnChartA(productId, weekEnd) {
+    const dom = document.getElementById('compare-a-echarts');
+    const chart = dom && echarts.getInstanceByDom(dom);
+    if (!chart) return;
+    const opt = chart.getOption();
+    const series = opt.series || [];
+    const seriesIndex = series.findIndex(s => s.productId === productId);
+    const xAxis = Array.isArray(opt.xAxis) ? opt.xAxis[0] : opt.xAxis;
+    const xData = xAxis?.data || [];
+    const dataIndex = xData.findIndex(x => String(x) === String(weekEnd));
+    if (seriesIndex < 0 || dataIndex < 0) return;
+    const target = series[seriesIndex];
+    const style = Array.isArray(target.lineStyle) ? target.lineStyle[0] : (target.lineStyle || {});
+    const item = Array.isArray(target.itemStyle) ? target.itemStyle[0] : (target.itemStyle || {});
+    const color = style.color || item.color || PRODUCT_COLORS[productId] || '#60a5fa';
+    const overlayData = new Array(xData.length).fill(null);
+    if (dataIndex > 0) overlayData[dataIndex - 1] = target.data[dataIndex - 1];
+    overlayData[dataIndex] = target.data[dataIndex];
+    chart.setOption({
+      series: [{
+        id: 'comment-hover-segment-a',
+        name: '评论对应周',
+        type: 'line',
+        data: overlayData,
+        smooth: false,
+        connectNulls: false,
+        showSymbol: true,
+        symbol: 'circle',
+        symbolSize: 8,
+        silent: true,
+        z: 50,
+        lineStyle: { color, width: 7, opacity: 0.95 },
+        itemStyle: { color, borderColor: '#ffffff', borderWidth: 2 },
+        emphasis: { disabled: true },
+      }],
+    });
+  }
+
+  function clearCommentHighlightA() {
+    const dom = document.getElementById('compare-a-echarts');
+    const chart = dom && echarts.getInstanceByDom(dom);
+    if (!chart) return;
+    chart.dispatchAction({ type: 'hideTip' });
+    chart.setOption({
+      series: [{
+        id: 'comment-hover-segment-a',
+        data: [],
+      }],
+    });
+  }
+
+  async function fetchComments0(productId) {
+    if (!productId) {
+      state.section0.comments = [];
+      return [];
+    }
+    const params = new URLSearchParams({ productId, limit: '1000' });
+    const res = await fetch(`${API}/comments?${params}`).then(r => r.json());
+    state.section0.comments = res && res.ok && Array.isArray(res.data) ? res.data : [];
+    return state.section0.comments;
+  }
+
+  async function fetchCommentsA(productIds, metricKey) {
+    if (!productIds.length || !metricKey) {
+      state.sectionA.comments = [];
+      return [];
+    }
+    const batches = await Promise.all(productIds.map(async pid => {
+      const params = new URLSearchParams({ productId: pid, metricKey, limit: '1000' });
+      const res = await fetch(`${API}/comments?${params}`).then(r => r.json());
+      return res && res.ok && Array.isArray(res.data) ? res.data : [];
+    }));
+    state.sectionA.comments = batches.flat();
+    return state.sectionA.comments;
+  }
+
+  function selectedCommentDimension(ctx) {
+    const type = ctx?.dimension_type || 'total';
+    const value = ctx?.dimension_value || 'all';
+    return COMMENT_DIMENSION_OPTIONS.find(o => o.type === type && o.value === value) || COMMENT_DIMENSION_OPTIONS[0];
+  }
+
+  function renderCommentPanel0() {
+    const ctx = state.section0.selectedCommentContext;
+    if (!ctx) {
+      return `<div class="mt-3 rounded border border-gray-800 bg-gray-950/30 p-3 text-xs text-gray-500">
+        点击上方表格里的某个自然周指标值，可以给该周数据插入评论。
+      </div>`;
+    }
+    const product = state.products.find(p => p.id === ctx.product_id);
+    const metric = METRIC_BY_KEY[ctx.metric_key];
+    const dim = selectedCommentDimension(ctx);
+    const comments = commentsForContext0(ctx.week_end, ctx.metric_key, dim.type, dim.value);
+    const problemOptions = Object.entries(COMMENT_PROBLEM_LABELS)
+      .map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+    const dimensionOptions = COMMENT_DIMENSION_OPTIONS
+      .map(o => `<option value="${o.type}|${o.value}" ${o.type === dim.type && o.value === dim.value ? 'selected' : ''}>${o.label}</option>`).join('');
+    const commentRows = comments.length ? comments.map(c => {
+      const author = c.author_name || c.author_email || 'unknown';
+      return `<div class="compare-0-comment-hover rounded border border-gray-800 bg-gray-900/60 px-2 py-1.5 hover:border-blue-500/70 hover:bg-blue-950/25"
+          data-metric-key="${escapeHtml(c.metric_key)}"
+          data-week-end="${escapeHtml(c.week_end)}"
+          data-dimension-type="${escapeHtml(c.dimension_type)}"
+          data-dimension-value="${escapeHtml(c.dimension_value)}">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-[11px] text-gray-500">
+            ${escapeHtml(COMMENT_PROBLEM_LABELS[c.problem_type] || c.problem_type)} · ${escapeHtml(author)} · ${escapeHtml(c.created_at || '')}
+          </div>
+          <button type="button" class="compare-0-comment-delete text-[11px] text-red-300 hover:text-red-200" data-id="${c.id}">删除</button>
+        </div>
+        <div class="text-xs text-gray-200 mt-1 whitespace-pre-wrap">${escapeHtml(c.comment_text)}</div>
+      </div>`;
+    }).join('') : '<div class="text-xs text-gray-500 py-2">这个数据点还没有评论。</div>';
+
+    return `<div class="mt-3 rounded border border-gray-800 bg-gray-950/30 p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div>
+          <div class="text-xs font-semibold text-gray-200">周数据评论</div>
+          <div class="text-[11px] text-gray-500">
+            ${escapeHtml(product ? product.name : ctx.product_id)} · ${escapeHtml(ctx.week_start)} → ${escapeHtml(ctx.week_end)}
+            · ${escapeHtml(ctx.series_name || (metric ? metric.label : ctx.metric_key))}
+            · 当前值 ${escapeHtml(fmtMetricValue(metric || { key: ctx.metric_key }, ctx.data_value))}
+          </div>
+        </div>
+      </div>
+      <form id="compare-0-comment-form" class="grid grid-cols-1 md:grid-cols-12 gap-2 mb-3">
+        <select name="dimension" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+          ${dimensionOptions}
+        </select>
+        <select name="problem_type" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+          ${problemOptions}
+        </select>
+        <input name="comment_text" placeholder="记录这周这个指标变化的原因、问题或判断"
+          class="md:col-span-6 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <button type="submit" class="md:col-span-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded px-3 py-1.5">
+          添加评论
+        </button>
+      </form>
+      <div class="space-y-2">${commentRows}</div>
+    </div>`;
+  }
+
+  async function saveComment0(formEl) {
+    const ctx = state.section0.selectedCommentContext;
+    if (!ctx) return;
+    const formData = new FormData(formEl);
+    const [dimension_type, dimension_value] = String(formData.get('dimension') || 'total|all').split('|');
+    const payload = {
+      product_id: ctx.product_id,
+      week_start: ctx.week_start,
+      week_end: ctx.week_end,
+      metric_key: ctx.metric_key,
+      dimension_type,
+      dimension_value,
+      problem_type: String(formData.get('problem_type') || 'other'),
+      comment_text: String(formData.get('comment_text') || '').trim(),
+      data_value: ctx.data_value,
+    };
+    if (!payload.comment_text) {
+      alert('请填写评论内容。');
+      return;
+    }
+    const res = await fetch(`${API}/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+    if (!res.ok) {
+      alert(res.error || '评论保存失败');
+      return;
+    }
+    await renderCharts0();
+  }
+
+  async function deleteComment0(id) {
+    if (!window.confirm('删除这条评论？')) return;
+    const res = await fetch(`${API}/comments/${id}`, { method: 'DELETE' }).then(r => r.json());
+    if (!res.ok) {
+      alert(res.error || '删除失败');
+      return;
+    }
+    await renderCharts0();
+  }
+
+  function renderCommentPanelA() {
+    const ctx = state.sectionA.selectedCommentContext;
+    if (!ctx) {
+      return `<div class="mt-3 rounded border border-gray-800 bg-gray-950/30 p-3 text-xs text-gray-500">
+        点击上方表格里的某个产品周数据，可以给该自然周和当前指标插入评论。
+      </div>`;
+    }
+    const product = state.products.find(p => p.id === ctx.product_id);
+    const metric = METRIC_BY_KEY[ctx.metric_key];
+    const dim = selectedCommentDimension(ctx);
+    const comments = commentsForContext(ctx.product_id, ctx.week_end, ctx.metric_key, dim.type, dim.value);
+    const problemOptions = Object.entries(COMMENT_PROBLEM_LABELS)
+      .map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+    const dimensionOptions = COMMENT_DIMENSION_OPTIONS
+      .map(o => `<option value="${o.type}|${o.value}" ${o.type === dim.type && o.value === dim.value ? 'selected' : ''}>${o.label}</option>`).join('');
+    const commentRows = comments.length ? comments.map(c => {
+      const author = c.author_name || c.author_email || 'unknown';
+      return `<div class="compare-a-comment-hover rounded border border-gray-800 bg-gray-900/60 px-2 py-1.5 hover:border-blue-500/70 hover:bg-blue-950/25"
+          data-product-id="${escapeHtml(c.product_id)}"
+          data-week-end="${escapeHtml(c.week_end)}">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-[11px] text-gray-500">
+            ${escapeHtml(COMMENT_PROBLEM_LABELS[c.problem_type] || c.problem_type)} · ${escapeHtml(author)} · ${escapeHtml(c.created_at || '')}
+          </div>
+          <button type="button" class="compare-a-comment-delete text-[11px] text-red-300 hover:text-red-200" data-id="${c.id}">删除</button>
+        </div>
+        <div class="text-xs text-gray-200 mt-1 whitespace-pre-wrap">${escapeHtml(c.comment_text)}</div>
+      </div>`;
+    }).join('') : '<div class="text-xs text-gray-500 py-2">这个数据点还没有评论。</div>';
+
+    return `<div class="mt-3 rounded border border-gray-800 bg-gray-950/30 p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div>
+          <div class="text-xs font-semibold text-gray-200">周数据评论</div>
+          <div class="text-[11px] text-gray-500">
+            ${escapeHtml(product ? product.name : ctx.product_id)} · ${escapeHtml(ctx.week_start)} → ${escapeHtml(ctx.week_end)}
+            · ${escapeHtml(metric ? metric.label : ctx.metric_key)}
+            · 当前值 ${escapeHtml(fmtMetricValue(metric || { key: ctx.metric_key }, ctx.data_value))}
+          </div>
+        </div>
+      </div>
+      <form id="compare-a-comment-form" class="grid grid-cols-1 md:grid-cols-12 gap-2 mb-3">
+        <select name="dimension" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+          ${dimensionOptions}
+        </select>
+        <select name="problem_type" class="md:col-span-2 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+          ${problemOptions}
+        </select>
+        <input name="comment_text" placeholder="记录这周这个指标变化的原因、问题或判断"
+          class="md:col-span-6 bg-gray-800 border border-gray-700 text-gray-100 text-xs rounded px-2 py-1.5">
+        <button type="submit" class="md:col-span-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded px-3 py-1.5">
+          添加评论
+        </button>
+      </form>
+      <div class="space-y-2">${commentRows}</div>
+    </div>`;
+  }
+
+  async function saveCommentA(formEl) {
+    const ctx = state.sectionA.selectedCommentContext;
+    if (!ctx) return;
+    const formData = new FormData(formEl);
+    const [dimension_type, dimension_value] = String(formData.get('dimension') || 'total|all').split('|');
+    const payload = {
+      product_id: ctx.product_id,
+      week_start: ctx.week_start,
+      week_end: ctx.week_end,
+      metric_key: ctx.metric_key,
+      dimension_type,
+      dimension_value,
+      problem_type: String(formData.get('problem_type') || 'other'),
+      comment_text: String(formData.get('comment_text') || '').trim(),
+      data_value: ctx.data_value,
+    };
+    if (!payload.comment_text) {
+      alert('请填写评论内容。');
+      return;
+    }
+    const res = await fetch(`${API}/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+    if (!res.ok) {
+      alert(res.error || '评论保存失败');
+      return;
+    }
+    await renderChartA();
+  }
+
+  async function deleteCommentA(id) {
+    if (!window.confirm('删除这条评论？')) return;
+    const res = await fetch(`${API}/comments/${id}`, { method: 'DELETE' }).then(r => r.json());
+    if (!res.ok) {
+      alert(res.error || '删除失败');
+      return;
+    }
+    await renderChartA();
+  }
 
   function renderControlsA() {
     const host = document.getElementById('compare-a-controls');
@@ -1157,6 +2627,15 @@
     await Promise.all(ids.map(async pid => {
       seriesByPid[pid] = await fetchShadowSeries(pid, m, period, queryStart, queryEnd);
     }));
+    if (period === 'week' && state.sectionA.timeAlign === 'calendar') {
+      await fetchCommentsA(ids, m.key).catch(err => {
+        console.warn('[sectionA] comments fetch failed:', err);
+        state.sectionA.comments = [];
+      });
+    } else {
+      state.sectionA.comments = [];
+      state.sectionA.selectedCommentContext = null;
+    }
 
     // Refresh available weeks from shadow (period='week') — decoupled from snapshot model.
     const freshWeeks = await shadowAvailableWeeks(ids, m);
@@ -1199,6 +2678,7 @@
       const byX = new Map(p.series.map(r => [r.x, r.y]));
       return {
         name: p.name,
+        productId: p.pid,
         type: 'line',
         showSymbol: false,
         smooth: false,
@@ -1206,6 +2686,10 @@
         data: xs.map(x => byX.has(x) ? byX.get(x) : null),
         lineStyle: { width: 2 },
         itemStyle: { color: PRODUCT_COLORS[p.pid] || '#94a3b8' },
+        emphasis: {
+          lineStyle: { width: 5 },
+          itemStyle: { borderColor: '#ffffff', borderWidth: 2 },
+        },
       };
     });
 
@@ -1242,6 +2726,7 @@
     const xs = [...allX].sort((a, b) =>
       typeof a === 'number' && typeof b === 'number' ? b - a : String(b).localeCompare(String(a))).slice(0, 12);
     const fmtVal = v => fmtMetricValue(metric, v);
+    const canComment = state.sectionA.granularity === 'week' && state.sectionA.timeAlign === 'calendar';
     let html = `<table class="w-full text-left text-gray-300">
       <thead><tr class="border-b border-gray-800">
         <th class="py-1 pr-2">${state.sectionA.timeAlign === 'launch' ? '周序号' : '日期/周'}</th>
@@ -1252,12 +2737,70 @@
         <td class="py-1 pr-2 text-gray-500">${x}</td>
         ${productsData.map(p => {
           const found = p.series.find(r => r.x === x);
-          return `<td class="py-1 pr-2">${fmtVal(found ? found.y : null)}</td>`;
+          const count = canComment ? commentCountForCell(p.pid, x, metric.key) : 0;
+          const selected = state.sectionA.selectedCommentContext
+            && state.sectionA.selectedCommentContext.product_id === p.pid
+            && state.sectionA.selectedCommentContext.week_end === x
+            && state.sectionA.selectedCommentContext.metric_key === metric.key;
+          const cls = canComment
+            ? `compare-a-comment-cell cursor-pointer hover:bg-gray-800/70 ${selected ? 'bg-blue-950/45 ring-1 ring-blue-600/60' : ''}`
+            : '';
+          const attrs = canComment
+            ? `data-pid="${p.pid}" data-week-end="${x}" data-value="${found ? Number(found.y) : ''}"`
+            : '';
+          const badge = count ? `<span class="ml-1 inline-flex items-center rounded bg-blue-600/80 px-1 text-[10px] text-white">${count}</span>` : '';
+          return `<td class="py-1 pr-2 whitespace-nowrap ${cls}" ${attrs}>${fmtVal(found ? found.y : null)}${badge}</td>`;
         }).join('')}
       </tr>`;
     }
     html += '</tbody></table>';
+    html += canComment ? renderCommentPanelA() : `<div class="mt-3 rounded border border-gray-800 bg-gray-950/30 p-3 text-xs text-gray-500">
+      周数据评论只在“按周 + 日历对齐”的多产品对比中启用。
+    </div>`;
     host.innerHTML = html;
+
+    host.querySelectorAll('.compare-a-comment-cell').forEach(el => {
+      el.addEventListener('click', () => {
+        const pid = el.getAttribute('data-pid');
+        const weekEnd = el.getAttribute('data-week-end');
+        state.sectionA.selectedCommentContext = {
+          product_id: pid,
+          week_start: weekStartFromEnd(weekEnd),
+          week_end: weekEnd,
+          metric_key: metric.key,
+          dimension_type: 'total',
+          dimension_value: 'all',
+          data_value: el.getAttribute('data-value') === '' ? null : Number(el.getAttribute('data-value')),
+        };
+        drawTableA(host, productsData, metric);
+      });
+    });
+    const form = host.querySelector('#compare-a-comment-form');
+    if (form) {
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        saveCommentA(form);
+      });
+      form.querySelector('select[name="dimension"]')?.addEventListener('change', e => {
+        const ctx = state.sectionA.selectedCommentContext;
+        if (!ctx) return;
+        const [dimension_type, dimension_value] = String(e.target.value || 'total|all').split('|');
+        state.sectionA.selectedCommentContext = { ...ctx, dimension_type, dimension_value };
+        drawTableA(host, productsData, metric);
+      });
+    }
+    host.querySelectorAll('.compare-a-comment-delete').forEach(el => {
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        deleteCommentA(Number(el.getAttribute('data-id')));
+      });
+    });
+    host.querySelectorAll('.compare-a-comment-hover').forEach(el => {
+      el.addEventListener('mouseenter', () => {
+        highlightCommentOnChartA(el.getAttribute('data-product-id'), el.getAttribute('data-week-end'));
+      });
+      el.addEventListener('mouseleave', clearCommentHighlightA);
+    });
   }
 
   // ── Section B: pair-coupling, cross-dimension ───────────────────────────────

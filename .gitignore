@@ -8,3 +8,8 @@ uploads/
 logs/
 __pycache__/
 .claude/settings.local.json
+
+# Local Netlify folder
+.netlify
+deploy-readonly/
+deno.lock

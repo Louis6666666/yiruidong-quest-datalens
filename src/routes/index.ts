@@ -5,6 +5,10 @@ import panelsRouter from './panels';
 import scrapeRouter from './scrape';
 import usersRouter from './users';
 import shadowRouter from './shadow';
+import eventsRouter from './events';
+import commentsRouter from './comments';
+import youtubeRouter from './youtube';
+import tiktokRouter from './tiktok';
 
 const router = Router();
 
@@ -14,5 +18,9 @@ router.use('/panels', panelsRouter);
 router.use('/scrape', scrapeRouter);
 router.use('/users', usersRouter);
 router.use('/shadow', shadowRouter);
+router.use('/comments', commentsRouter);
+router.use('/youtube', youtubeRouter);
+router.use('/tiktok', tiktokRouter);
+router.use('/', eventsRouter);
 
 export default router;

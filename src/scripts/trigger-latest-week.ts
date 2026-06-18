@@ -29,10 +29,10 @@ async function main(): Promise<void> {
     const elapsed = ((Date.now() - start) / 1000).toFixed(1);
     logger.info(`[trigger-latest-week] complete in ${elapsed}s — ${results.length} products processed`);
     for (const r of results) {
-      const ok = r.panels.filter(p => p.status === 'ok').length;
-      const partial = r.panels.filter(p => p.status === 'partial').length;
-      const failed = r.panels.filter(p => p.status === 'failed').length;
-      const skipped = r.panels.filter(p => p.status === 'skipped').length;
+      const ok = r.panels.filter(p => p.success).length;
+      const failed = r.panels.filter(p => !p.success).length;
+      const partial = r.status === 'partial' ? failed : 0;
+      const skipped = 0;
       console.log(`  ${r.productId}: ok=${ok} partial=${partial} failed=${failed} skipped=${skipped}`);
     }
   } catch (err) {

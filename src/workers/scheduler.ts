@@ -47,6 +47,9 @@ let weeklyCatchupTimer: ReturnType<typeof setTimeout> | null = null;
 
 const WEEKLY_CATCHUP_STARTUP_DELAY_MS = 2 * 60_000;
 const WEEKLY_CATCHUP_RETRY_MS = 30 * 60_000;
+const WEEKLY_CATCHUP_PROTECTED_RETRY_MS = 6 * 60 * 60_000;
+const LAST_TOUCH_LAG_DAYS = 2;
+const LAST_TOUCH_LOOKBACK_DAYS = 4;
 
 // ── Date helpers ─────────────────────────────────────────────────────────────
 
@@ -75,6 +78,34 @@ function lastCompletedMonthRange(now: Date = new Date()): { startDate: string; e
   const lastDayPrev = new Date(y, m, 0);
   const firstDayPrev = new Date(lastDayPrev.getFullYear(), lastDayPrev.getMonth(), 1);
   return { startDate: formatDate(firstDayPrev), endDate: formatDate(lastDayPrev) };
+}
+
+/**
+ * Last completed natural day. A daily funnel task firing at 00:00 collects
+ * yesterday, not a partial current-day row.
+ */
+function lastCompletedDayRange(now: Date = new Date()): { startDate: string; endDate: string } {
+  // setTimeout can fire a few milliseconds before the wall-clock target. A
+  // 00:00 daily task that runs at 23:59:59.999 must still collect yesterday
+  // relative to the intended midnight, not two days ago.
+  const effectiveNow = new Date(now.getTime() + 60_000);
+  const today = new Date(effectiveNow.getFullYear(), effectiveNow.getMonth(), effectiveNow.getDate());
+  const yesterday = addDays(today, -1);
+  const day = formatDate(yesterday);
+  return { startDate: day, endDate: day };
+}
+
+function delayedDailyRanges(lagDays: number, lookbackDays: number, now: Date = new Date()): Array<{ startDate: string; endDate: string }> {
+  const effectiveNow = new Date(now.getTime() + 60_000);
+  const today = new Date(effectiveNow.getFullYear(), effectiveNow.getMonth(), effectiveNow.getDate());
+  const end = addDays(today, -lagDays);
+  const start = addDays(end, -(lookbackDays - 1));
+  const ranges: Array<{ startDate: string; endDate: string }> = [];
+  for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
+    const day = formatDate(d);
+    ranges.push({ startDate: day, endDate: day });
+  }
+  return ranges;
 }
 
 // ── Common guard before any collection ───────────────────────────────────────
@@ -137,6 +168,20 @@ function weeklyCatchupEligibleAt(range: { endDate: string }): Date {
   return monday;
 }
 
+function weeklyCatchupRetryDelay(status?: string, detail?: string): number {
+  const text = `${status ?? ''} ${detail ?? ''}`.toLowerCase();
+  if (
+    status === 'rate-limited' ||
+    text.includes('cooldown') ||
+    text.includes('protected recovery') ||
+    text.includes('unable to load content') ||
+    text.includes('prior-week fallback')
+  ) {
+    return WEEKLY_CATCHUP_PROTECTED_RETRY_MS;
+  }
+  return WEEKLY_CATCHUP_RETRY_MS;
+}
+
 function scheduleWeeklyCatchup(delayMs: number, reason: string): void {
   if (weeklyCatchupTimer) clearTimeout(weeklyCatchupTimer);
   logger.info(`[scheduler:weekly-catchup] Scheduled in ${Math.round(delayMs / 60_000)}m (${reason})`);
@@ -144,7 +189,7 @@ function scheduleWeeklyCatchup(delayMs: number, reason: string): void {
     weeklyCatchupTimer = null;
     runWeeklyCatchup(reason).catch(err => {
       logger.error(`[scheduler:weekly-catchup] Unhandled error: ${err instanceof Error ? err.message : err}`);
-      scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, 'unhandled error retry');
+      scheduleWeeklyCatchup(weeklyCatchupRetryDelay('error', err instanceof Error ? err.message : String(err)), 'unhandled error retry');
     });
   }, Math.max(1000, delayMs));
 }
@@ -175,7 +220,7 @@ async function runWeeklyCatchup(reason: string): Promise<void> {
   const skip = preflightSkip();
   if (skip) {
     logger.warn(`[scheduler:weekly-catchup] Cannot run yet — ${skip.reason}`);
-    scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, skip.reason);
+    scheduleWeeklyCatchup(weeklyCatchupRetryDelay(skip.status, skip.reason), skip.reason);
     return;
   }
 
@@ -190,7 +235,10 @@ async function runWeeklyCatchup(reason: string): Promise<void> {
       `[scheduler:weekly-catchup] Still incomplete after catch-up ` +
       `(${after.actual}/${after.expected} products for ${after.range.endDate}, status=${result.status}); retrying later`,
     );
-    scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, `latest week still incomplete: ${result.status}`);
+    scheduleWeeklyCatchup(
+      weeklyCatchupRetryDelay(result.status, result.detail),
+      `latest week still incomplete: ${result.status}`,
+    );
   } else {
     logger.info(`[scheduler:weekly-catchup] Catch-up complete (${after.actual}/${after.expected} products)`);
   }
@@ -356,6 +404,92 @@ export async function runMonthlyCollection(): Promise<{ status: string; detail?:
   }
 }
 
+// ── Daily funnel collection ─────────────────────────────────────────────────
+
+async function runDailyFunnelCollectionForAttribution(args: {
+  attribution: FunnelAttribution;
+  ranges: Array<{ startDate: string; endDate: string }>;
+  logKey: string;
+  forceRecollect?: boolean;
+}): Promise<{ status: string; detail?: string }> {
+  const skip = preflightSkip();
+  if (skip) {
+    logger.warn(`[scheduler:${args.logKey}] Skipping run — ${skip.reason}`);
+    lastRun = { at: new Date().toISOString(), status: skip.status, detail: skip.reason };
+    return lastRun;
+  }
+
+  running = true;
+  const startedAt = new Date().toISOString();
+  const rangeLabel = args.ranges.length === 1
+    ? args.ranges[0].startDate
+    : `${args.ranges[0].startDate}..${args.ranges[args.ranges.length - 1].endDate}`;
+  logger.info(`[scheduler:${args.logKey}] Funnel collection started for ${rangeLabel} (${args.attribution})`);
+
+  try {
+    const products = ProductModel.findAll();
+    const productDateRanges = products.map(p => ({
+      productId: p.id,
+      dateRanges: args.ranges,
+    }));
+    const results = await ScrapingWorker.run({
+      productIds: products.map(p => p.id),
+      panels: ['funnel'],
+      productDateRanges,
+      funnelAttributions: [args.attribution] as FunnelAttribution[],
+      forceRecollect: args.forceRecollect,
+    });
+
+    const summary = results.map(r => ({
+      productId: r.productId,
+      status: r.status,
+      panelsOk: r.panels.filter(p => p.success).length,
+      panelsTotal: r.panels.length,
+    }));
+    const allOk = summary.every(s => s.status === 'success');
+    const detail = `[${args.logKey} ${rangeLabel} ${args.attribution}] ` +
+      summary.map(s => `${s.productId}: ${s.panelsOk}/${s.panelsTotal} panels`).join('; ');
+    lastRun = { at: startedAt, status: allOk ? 'success' : 'partial', detail };
+    logger.info(`[scheduler:${args.logKey}] Collection finished: ${lastRun.status} — ${detail}`);
+    return lastRun;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const status = err instanceof RateLimitError ? 'rate-limited' : 'error';
+    lastRun = { at: startedAt, status, detail: message };
+    logger.error(`[scheduler:${args.logKey}] Collection ${status}: ${message}`);
+    return lastRun;
+  } finally {
+    running = false;
+  }
+}
+
+/**
+ * Run a lightweight funnel-only collection for yesterday. This gives the
+ * fastest-changing acquisition data a daily refresh while the slower panels
+ * remain on the weekly task.
+ */
+export async function runDailyFunnelCollection(): Promise<{ status: string; detail?: string }> {
+  return runDailyFunnelCollectionForAttribution({
+    attribution: 'event surface',
+    ranges: [lastCompletedDayRange()],
+    logKey: 'daily-funnel',
+  });
+}
+
+/**
+ * Backfill last-touch after Meta attribution has had time to settle. This
+ * intentionally force-recollects a rolling window so earlier all-zero
+ * last-touch rows are overwritten when Meta later publishes the attribution.
+ */
+export async function runDailyFunnelLastTouchCollection(): Promise<{ status: string; detail?: string }> {
+  return runDailyFunnelCollectionForAttribution({
+    attribution: 'last-touch surface',
+    ranges: delayedDailyRanges(LAST_TOUCH_LAG_DAYS, LAST_TOUCH_LOOKBACK_DAYS),
+    logKey: 'daily-funnel-last-touch',
+    forceRecollect: true,
+  });
+}
+
 // ── Next-fire computation per task ───────────────────────────────────────────
 
 /**
@@ -439,20 +573,29 @@ async function fireTask(taskId: number): Promise<void> {
   if (!task.enabled) return;
 
   logger.info(`[scheduler] Firing task #${task.id} ${describeTask(task)}`);
-  const fn = task.granularity === 'monthly' ? runMonthlyCollection : runWeeklyCollection;
+  const fn = task.granularity === 'monthly'
+    ? runMonthlyCollection
+    : task.granularity === 'daily_funnel_last_touch'
+      ? runDailyFunnelLastTouchCollection
+      : task.granularity === 'daily_funnel'
+      ? runDailyFunnelCollection
+      : runWeeklyCollection;
   try {
     const result = await fn();
     SchedulerTaskModel.recordRun(task.id, result.status, result.detail);
     lastRun = { at: new Date().toISOString(), status: result.status, detail: result.detail, taskId: task.id };
     if (task.granularity === 'weekly' && result.status !== 'success') {
-      scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, `task #${task.id} finished ${result.status}`);
+      scheduleWeeklyCatchup(
+        weeklyCatchupRetryDelay(result.status, result.detail),
+        `task #${task.id} finished ${result.status}`,
+      );
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error(`[scheduler] Task #${task.id} unhandled error: ${message}`);
     SchedulerTaskModel.recordRun(task.id, 'error', message);
     if (task.granularity === 'weekly') {
-      scheduleWeeklyCatchup(WEEKLY_CATCHUP_RETRY_MS, `task #${task.id} unhandled error`);
+      scheduleWeeklyCatchup(weeklyCatchupRetryDelay('error', message), `task #${task.id} unhandled error`);
     }
   }
 }
@@ -526,6 +669,78 @@ function ensureDefaultWeeklyTaskEnabled(): void {
   logger.info(`[scheduler] Default weekly task #${task.id} created and enabled`);
 }
 
+function ensureDefaultDailyFunnelTaskEnabled(): void {
+  const db = getDb();
+  const existing = db.prepare(`
+    SELECT id FROM scheduler_tasks
+    WHERE granularity='daily_funnel'
+      AND cadence='daily'
+    ORDER BY id ASC
+    LIMIT 1
+  `).get() as { id: number } | undefined;
+
+  if (existing) {
+    db.prepare(`
+      UPDATE scheduler_tasks
+      SET enabled=1,
+          hour=0,
+          minute=0,
+          updated_at=datetime('now')
+      WHERE id=?
+    `).run(existing.id);
+    logger.info(`[scheduler] Default daily funnel task #${existing.id} enforced enabled`);
+    return;
+  }
+
+  const task = SchedulerTaskModel.create({
+    granularity: 'daily_funnel',
+    cadence: 'daily',
+    day_of_week: null,
+    day_of_month: null,
+    hour: 0,
+    minute: 0,
+    enabled: 1,
+    label: 'Daily funnel collection for yesterday',
+  });
+  logger.info(`[scheduler] Default daily funnel task #${task.id} created and enabled`);
+}
+
+function ensureDefaultDailyFunnelLastTouchTaskEnabled(): void {
+  const db = getDb();
+  const existing = db.prepare(`
+    SELECT id FROM scheduler_tasks
+    WHERE granularity='daily_funnel_last_touch'
+      AND cadence='daily'
+    ORDER BY id ASC
+    LIMIT 1
+  `).get() as { id: number } | undefined;
+
+  if (existing) {
+    db.prepare(`
+      UPDATE scheduler_tasks
+      SET enabled=1,
+          hour=6,
+          minute=0,
+          updated_at=datetime('now')
+      WHERE id=?
+    `).run(existing.id);
+    logger.info(`[scheduler] Default daily funnel last-touch task #${existing.id} enforced enabled`);
+    return;
+  }
+
+  const task = SchedulerTaskModel.create({
+    granularity: 'daily_funnel_last_touch',
+    cadence: 'daily',
+    day_of_week: null,
+    day_of_month: null,
+    hour: 6,
+    minute: 0,
+    enabled: 1,
+    label: 'Daily funnel last-touch delayed backfill',
+  });
+  logger.info(`[scheduler] Default daily funnel last-touch task #${task.id} created and enabled`);
+}
+
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /** Start the scheduler. Reads tasks from DB and arms one timer per enabled task. */
@@ -533,6 +748,8 @@ export function startWeeklyScheduler(): void {
   try {
     migrateLegacyConfigIfNeeded();
     ensureDefaultWeeklyTaskEnabled();
+    ensureDefaultDailyFunnelTaskEnabled();
+    ensureDefaultDailyFunnelLastTouchTaskEnabled();
   } catch (err) {
     logger.error(`[scheduler] Legacy migration failed: ${err instanceof Error ? err.message : err}`);
   }

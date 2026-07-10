@@ -84,4 +84,9 @@ export const ProductEventModel = {
     const info = getDb().prepare('DELETE FROM product_events WHERE id = ?').run(id);
     return info.changes > 0;
   },
+
+  deleteByProduct(productId: string): number {
+    const info = getDb().prepare('DELETE FROM product_events WHERE product_id = ?').run(productId);
+    return info.changes;
+  },
 };

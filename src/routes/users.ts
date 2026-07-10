@@ -32,6 +32,19 @@ import {
 import { requireAuth, requireRole } from '../middleware/auth';
 
 const router = Router();
+const USER_MANAGEMENT_OWNER_EMAIL = 'louisdong1231@gmail.com';
+
+function canManageUsers(req: Request): boolean {
+  return (req.user?.email ?? '').toLowerCase() === USER_MANAGEMENT_OWNER_EMAIL;
+}
+
+function requireUserManagementOwner(req: Request, res: Response, next: () => void): void {
+  if (!canManageUsers(req)) {
+    res.status(403).json({ ok: false, error: 'user management is restricted' });
+    return;
+  }
+  next();
+}
 
 function setSessionCookie(req: Request, res: Response, token: string, expiresAt: string): void {
   const maxAgeSeconds = Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000);
@@ -115,7 +128,7 @@ router.get('/me', requireAuth, (req, res) => {
     const prev = UserSessionModel.findPreviousForUser(req.user!.id, req.sessionToken);
     if (prev) previousLogin = { at: prev.created_at, ip: prev.ip };
   }
-  res.json({ ok: true, data: { ...req.user, previousLogin } });
+  res.json({ ok: true, data: { ...req.user, previousLogin, canManageUsers: canManageUsers(req) } });
 });
 
 /** Self password change. Verifies current password, swaps hash, revokes
@@ -150,11 +163,11 @@ router.post('/me/sessions/revoke-others', requireAuth, (req, res) => {
   res.json({ ok: true, data: { revoked: removed } });
 });
 
-router.get('/', requireAuth, requireRole('admin'), (_req, res) => {
+router.get('/', requireAuth, requireRole('admin'), requireUserManagementOwner, (_req, res) => {
   res.json({ ok: true, data: UserModel.list() });
 });
 
-router.post('/', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/', requireAuth, requireRole('admin'), requireUserManagementOwner, (req, res) => {
   const { email, password, role, display_name } = (req.body ?? {}) as {
     email?: string;
     password?: string;
@@ -185,7 +198,7 @@ router.post('/', requireAuth, requireRole('admin'), (req, res) => {
 
 /** GET /api/users/events — recent auth audit log (admin-only). Optional
  *  ?target=<userId> filters to one user. */
-router.get('/events', requireAuth, requireRole('admin'), (req, res) => {
+router.get('/events', requireAuth, requireRole('admin'), requireUserManagementOwner, (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 1000);
   const target = req.query.target ? Number(req.query.target) : null;
   const data = target && Number.isFinite(target)
@@ -194,7 +207,7 @@ router.get('/events', requireAuth, requireRole('admin'), (req, res) => {
   res.json({ ok: true, data, total: data.length });
 });
 
-router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.patch('/:id', requireAuth, requireRole('admin'), requireUserManagementOwner, (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ ok: false, error: 'invalid id' });
@@ -270,7 +283,7 @@ router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
   }
 });
 
-router.delete('/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.delete('/:id', requireAuth, requireRole('admin'), requireUserManagementOwner, (req, res) => {
   // Soft-delete via deactivate. Hard-delete would orphan FKs and lose audit
   // trail (who created which scrape run, etc).
   const id = Number(req.params.id);

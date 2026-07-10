@@ -1,4 +1,5 @@
 import { getDb } from '@config/database';
+import { projectFunnelToRaw } from '@services/rawMetricProjector';
 import type { PanelFunnel, PanelFunnelInput } from '../types/panels';
 
 function serialize(input: Partial<PanelFunnelInput>): Record<string, any> {
@@ -125,5 +126,6 @@ export const FunnelModel = {
           run_id=excluded.run_id
       `)
       .run(data);
+    projectFunnelToRaw(input);
   },
 };

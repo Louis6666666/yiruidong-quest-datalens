@@ -99,6 +99,22 @@ router.patch('/events/:id', requireAuth, requireRole('operator'), (req: Request,
   }
 });
 
+router.delete('/products/:productId/events', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  try {
+    const productId = req.params.productId;
+    if (!ProductModel.findById(productId)) {
+      res.status(404).json({ ok: false, error: 'product not found' });
+      return;
+    }
+    const deleted = ProductEventModel.deleteByProduct(productId);
+    res.json({ ok: true, deleted });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error('Delete product events error', { message });
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
 router.delete('/events/:id', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
   try {
     const id = Number(req.params.id);

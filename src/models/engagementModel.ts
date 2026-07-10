@@ -1,4 +1,5 @@
 import { getDb } from '@config/database';
+import { projectEngagementToRaw } from '@services/rawMetricProjector';
 import type { PanelEngagement, PanelEngagementInput } from '../types/panels';
 
 function serialize(input: Partial<PanelEngagementInput>): Record<string, any> {
@@ -98,5 +99,6 @@ export const EngagementModel = {
         kpis=COALESCE(NULLIF(excluded.kpis, '[]'), panel_engagement.kpis),
         run_id=excluded.run_id
     `).run(data);
+    projectEngagementToRaw(input);
   },
 };

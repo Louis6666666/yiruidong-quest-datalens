@@ -32,6 +32,21 @@ function periodTag(periodDays: number): PeriodTag {
   return 'day';
 }
 
+function kpiNumeric(row: Record<string, unknown>, label: string): number | null {
+  const kpisArr = safeJson(row.kpis) as Array<Record<string, unknown>> | null;
+  if (!Array.isArray(kpisArr)) return null;
+  const hit = kpisArr.find(k => k?.label === label);
+  return typeof hit?.numeric === 'number' ? hit.numeric : null;
+}
+
+function rowNumber(row: Record<string, unknown>, key: string): number | null {
+  return typeof row[key] === 'number' ? row[key] as number : null;
+}
+
+function kpiOrRow(row: Record<string, unknown>, label: string, key: string): number | null {
+  return kpiNumeric(row, label) ?? rowNumber(row, key);
+}
+
 /** Merge multiple {date, value} arrays into a Map<date, partialMetrics>. */
 function addSimpleSeries(
   map: Map<string, Record<string, number | null>>,
@@ -246,14 +261,14 @@ function promoteEngagement(productId: string, snapshotDate: string, periodDays: 
     attribution:     '',
     source_snapshot: snapshotDate,
     metrics: {
-      active_users:              typeof row.active_users              === 'number' ? row.active_users              : null,
-      new_users:                 typeof row.new_users                 === 'number' ? row.new_users                 : null,
-      retained_7d:               typeof row.retained_7d               === 'number' ? row.retained_7d               : null,
-      retained_30d:              typeof row.retained_30d              === 'number' ? row.retained_30d              : null,
-      resurrected_7d:            typeof row.resurrected_7d            === 'number' ? row.resurrected_7d            : null,
-      resurrected_30d:           typeof row.resurrected_30d           === 'number' ? row.resurrected_30d           : null,
-      avg_time_per_user_minutes: typeof row.avg_time_per_user_minutes === 'number' ? row.avg_time_per_user_minutes : null,
-      avg_time_per_session_minutes: typeof row.avg_time_per_session_minutes === 'number' ? row.avg_time_per_session_minutes : null,
+      active_users:              kpiOrRow(row, 'engagement_kpi_active_users', 'active_users'),
+      new_users:                 kpiOrRow(row, 'engagement_kpi_growth_new_users', 'new_users'),
+      retained_7d:               kpiOrRow(row, 'engagement_kpi_growth_retained_previous_7_days', 'retained_7d'),
+      retained_30d:              kpiOrRow(row, 'engagement_kpi_growth_retained_previous_30_days', 'retained_30d'),
+      resurrected_7d:            kpiOrRow(row, 'engagement_kpi_growth_resurrected_previous_7_days', 'resurrected_7d'),
+      resurrected_30d:           kpiOrRow(row, 'engagement_kpi_growth_resurrected_previous_30_days', 'resurrected_30d'),
+      avg_time_per_user_minutes: kpiOrRow(row, 'engagement_kpi_avg_time_per_user', 'avg_time_per_user_minutes'),
+      avg_time_per_session_minutes: kpiOrRow(row, 'engagement_kpi_avg_time_per_session', 'avg_time_per_session_minutes'),
     },
   });
 
@@ -286,6 +301,7 @@ function promoteFunnel(productId: string, snapshotDate: string, periodDays: numb
       reach:       typeof row.reach       === 'number' ? row.reach       : null,
       clicks:      typeof row.clicks      === 'number' ? row.clicks      : null,
       conversions: typeof row.conversions === 'number' ? row.conversions : null,
+      wishlist_adds: typeof row.wishlist_adds === 'number' ? row.wishlist_adds : null,
       new_users:   typeof row.new_users   === 'number' ? row.new_users   : null,
     },
   });

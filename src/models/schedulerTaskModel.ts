@@ -1,6 +1,6 @@
 import { getDb } from '@config/database';
 
-export type Granularity = 'weekly' | 'monthly';
+export type Granularity = 'weekly' | 'monthly' | 'daily_funnel' | 'daily_funnel_last_touch';
 export type Cadence = 'daily' | 'weekly' | 'monthly';
 
 export interface SchedulerTask {

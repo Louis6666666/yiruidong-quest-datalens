@@ -116,6 +116,9 @@ export async function humanPause(kind: PauseKind, label?: string): Promise<void>
 
 let cooldownUntil = 0;
 let cooldownReason: string | undefined;
+let currentCooldownBypass:
+  | { until: number; reason?: string }
+  | null = null;
 
 export function setCooldown(ms = pauseDuration('cooldown'), reason?: string): void {
   const until = Date.now() + ms;
@@ -204,6 +207,26 @@ export function clearCooldown(): void {
   cooldownReason = undefined;
 }
 
+/**
+ * Emergency/manual-only escape hatch.
+ *
+ * This does not clear persisted cooldown state and it does not disable future
+ * cooldowns. It only lets the current process ignore the cooldown that was
+ * already active at the moment this function was called. If Meta returns a
+ * fresh 429/503 and setCooldown() extends the cooldown, assertNotCoolingDown()
+ * will throw again.
+ */
+export function bypassCurrentCooldownForProcess(): void {
+  const state = getCooldownState();
+  currentCooldownBypass = state.active
+    ? { until: state.until, reason: state.reason }
+    : { until: 0 };
+  logger.warn(
+    `[pacing] current-process cooldown bypass enabled until ${new Date(currentCooldownBypass.until).toISOString()}` +
+    `${currentCooldownBypass.reason ? ` — ${currentCooldownBypass.reason}` : ''}`,
+  );
+}
+
 export function getCooldownState(): { active: boolean; until: number; remainingMs: number; reason?: string } {
   const remainingMs = Math.max(0, cooldownUntil - Date.now());
   const memoryState = { active: remainingMs > 0, until: cooldownUntil, remainingMs, reason: cooldownReason };
@@ -222,6 +245,13 @@ export function getCooldownState(): { active: boolean; until: number; remainingM
 export function assertNotCoolingDown(): void {
   const state = getCooldownState();
   if (!state.active) return;
+  if (currentCooldownBypass && state.until <= currentCooldownBypass.until) {
+    logger.warn(
+      `[pacing] bypassing pre-existing cooldown in this process: ${Math.round(state.remainingMs / 1000)}s remaining` +
+      `${state.reason ? ` (${state.reason})` : ''}`,
+    );
+    return;
+  }
   throw new RateLimitError(
     `Cooldown active: ${Math.round(state.remainingMs / 1000)}s remaining (${state.reason ?? 'rate limit'})`,
     state.remainingMs,

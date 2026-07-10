@@ -9,6 +9,7 @@ import eventsRouter from './events';
 import commentsRouter from './comments';
 import youtubeRouter from './youtube';
 import tiktokRouter from './tiktok';
+import adminDatabaseRouter from './adminDatabase';
 
 const router = Router();
 
@@ -21,6 +22,7 @@ router.use('/shadow', shadowRouter);
 router.use('/comments', commentsRouter);
 router.use('/youtube', youtubeRouter);
 router.use('/tiktok', tiktokRouter);
+router.use('/admin-database', adminDatabaseRouter);
 router.use('/', eventsRouter);
 
 export default router;

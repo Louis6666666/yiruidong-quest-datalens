@@ -15,32 +15,27 @@
     pageSize: 10,
     startDate: '',
     endDate: '',
+    tiktokConfigured: false,
   };
 
   const platformButtons = [
-    { key: 'all', label: 'ALL 全部', icon: 'ALL' },
+    { key: 'all', label: '全部', icon: '全部' },
     { key: 'tiktok', label: 'TikTok', icon: '♪' },
     { key: 'youtube', label: 'YouTube', icon: '▶' },
-    { key: 'facebook', label: 'Facebook', icon: 'f', disabled: true },
-    { key: 'instagram', label: 'Instagram', icon: '◎', disabled: true },
-    { key: 'linkedin', label: 'LinkedIn', icon: 'in', disabled: true },
-    { key: 'telegram', label: 'Telegram', icon: '↗', disabled: true },
-    { key: 'x', label: 'X', icon: '𝕏', disabled: true },
-    { key: 'pinterest', label: 'Pinterest', icon: 'P', disabled: true },
-    { key: 'reddit', label: 'Reddit', icon: 'r', disabled: true },
-    { key: 'threads', label: 'Threads', icon: '@', disabled: true },
   ];
 
   const sortOptions = [
+    { key: 'published_at', label: '发布时间' },
     { key: 'views', label: '播放量' },
     { key: 'subscribers', label: '订阅数' },
     { key: 'engagement', label: '互动数' },
-    { key: 'published_at', label: '发布时间' },
+    { key: 'engagementRate', label: '互动率' },
     { key: 'apvRate', label: 'APV' },
     { key: 'retentionRate', label: '完播率' },
-    { key: 'comments', label: '评论数' },
     { key: 'likes', label: '点赞数' },
     { key: 'shares', label: '分享数' },
+    { key: 'comments', label: '评论数' },
+    { key: 'updated_at', label: '更新日期' },
   ];
 
   function esc(value) {
@@ -170,9 +165,10 @@
     };
   }
 
-  function normalizeChannel(channel) {
+  function normalizeChannel(channel, platform = 'youtube') {
     return {
       id: channel.id,
+      platform,
       display_name: channel.display_name || 'Unknown account',
       handle: channel.handle || '',
       video_count: num(channel.video_count),
@@ -180,6 +176,7 @@
       last_video_sync_at: channel.last_video_sync_at || '',
       latest_video_at: channel.latest_video_at || '',
       total_views: num(channel.total_views),
+      oauth_connected_at: channel.oauth_connected_at || '',
     };
   }
 
@@ -214,17 +211,19 @@
     if (state.endDate) youtubeParams.set('endDate', state.endDate);
     const youtubeVideosUrl = `${API}/youtube/videos${youtubeParams.toString() ? `?${youtubeParams.toString()}` : ''}`;
     try {
-      const [videosBody, channelsBody, tiktokVideosBody, tiktokAccountsBody] = await Promise.all([
+      const [videosBody, channelsBody, tiktokVideosBody, tiktokAccountsBody, tiktokStatusBody] = await Promise.all([
         apiJson(youtubeVideosUrl),
         apiJson(`${API}/youtube/channels`),
         apiJson(`${API}/tiktok/videos`).catch(() => ({ data: [] })),
         apiJson(`${API}/tiktok/accounts`).catch(() => ({ data: [] })),
+        apiJson(`${API}/tiktok/oauth/status`).catch(() => ({ data: { configured: false } })),
       ]);
       const youtubePosts = Array.isArray(videosBody.data) ? videosBody.data.map(normalizeVideo) : [];
       const tiktokPosts = Array.isArray(tiktokVideosBody.data) ? tiktokVideosBody.data.map(normalizeTikTokVideo) : [];
       state.posts = [...youtubePosts, ...tiktokPosts];
-      const youtubeChannels = Array.isArray(channelsBody.data) ? channelsBody.data.map(normalizeChannel) : [];
-      const tiktokChannels = Array.isArray(tiktokAccountsBody.data) ? tiktokAccountsBody.data.map(normalizeChannel) : [];
+      state.tiktokConfigured = Boolean(tiktokStatusBody.data && tiktokStatusBody.data.configured);
+      const youtubeChannels = Array.isArray(channelsBody.data) ? channelsBody.data.map(row => normalizeChannel(row, 'youtube')) : [];
+      const tiktokChannels = Array.isArray(tiktokAccountsBody.data) ? tiktokAccountsBody.data.map(row => normalizeChannel(row, 'tiktok')) : [];
       state.channels = [...youtubeChannels, ...tiktokChannels];
       if (!state.startDate && !state.endDate && state.posts.length) {
         const dates = state.posts
@@ -309,6 +308,7 @@
       .filter(post => !post.published_at || (post.published_at >= start && post.published_at <= end))
       .sort((a, b) => {
         if (state.sortKey === 'published_at') return String(b.published_at).localeCompare(String(a.published_at));
+        if (state.sortKey === 'updated_at') return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
         return num(b[state.sortKey]) - num(a[state.sortKey]);
       });
   }
@@ -360,10 +360,9 @@
               <div id="article-rank-label" class="text-xs text-gray-400 mt-1">自抓视频库 · 帖文内容 Top 1-10</div>
             </div>
             <div class="flex items-center gap-3">
-              <select id="article-sort" class="bg-[#444] border border-[#555] rounded text-sm text-gray-100 px-3 py-2 w-40">
-                ${sortOptions.map(opt => `<option value="${opt.key}">${opt.label}</option>`).join('')}
-              </select>
               <button id="article-refresh" class="w-10 h-10 rounded bg-blue-600 hover:bg-blue-500 text-white text-lg" title="刷新自抓数据">↻</button>
+              <button id="article-tiktok-add" class="h-10 rounded bg-[#111] hover:bg-[#222] border border-[#555] text-white text-xs px-3" title="新增 TikTok 官方 API 账号">TikTok+</button>
+              <button id="article-tiktok-sync" class="h-10 rounded bg-[#111] hover:bg-[#222] border border-[#555] text-white text-xs px-3" title="同步已授权 TikTok 账号">同步 TikTok</button>
               <button id="article-upload" class="w-10 h-10 rounded bg-blue-600/90 text-white text-lg" title="导入占位">⇧</button>
               <button id="article-more" class="text-blue-400 text-sm">查看更多</button>
             </div>
@@ -372,7 +371,7 @@
           <div id="article-summary"></div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <button class="article-platform px-3 h-9 rounded border text-sm" data-platform="all">ALL 全部⌄</button>
+            <button class="article-platform px-3 h-9 rounded border text-sm" data-platform="all">全部</button>
             ${platformButtons.filter(p => p.key !== 'all').map(p => `
               <button class="article-platform w-10 h-9 rounded bg-[#4b4b4b] border border-[#565656] text-sm font-semibold ${p.disabled ? 'opacity-60 cursor-not-allowed' : ''}" data-platform="${p.key}" ${p.disabled ? 'disabled' : ''} title="${esc(p.label)}">${esc(p.icon)}</button>
             `).join('')}
@@ -388,6 +387,7 @@
           </div>
 
           <div id="article-account-panel" class="flex flex-wrap items-center gap-2"></div>
+          <div id="article-sort-panel"></div>
 
           <div id="article-status" class="text-xs text-gray-400 min-h-4"></div>
           <div id="article-content"></div>
@@ -396,11 +396,6 @@
       </div>
     `;
 
-    document.getElementById('article-sort')?.addEventListener('change', e => {
-      state.sortKey = e.target.value;
-      state.page = 1;
-      render();
-    });
     document.getElementById('article-start-date')?.addEventListener('change', e => {
       state.startDate = e.target.value;
       state.page = 1;
@@ -428,6 +423,8 @@
       render();
     });
     document.getElementById('article-refresh')?.addEventListener('click', refreshSelfCollectedData);
+    document.getElementById('article-tiktok-add')?.addEventListener('click', addTikTokAccount);
+    document.getElementById('article-tiktok-sync')?.addEventListener('click', syncTikTokAccounts);
     document.getElementById('article-upload')?.addEventListener('click', () => {
       alert('导入功能待接入；当前页面数据来自本平台自抓接口。');
     });
@@ -457,9 +454,68 @@
     }
   }
 
+  async function addTikTokAccount() {
+    const status = document.getElementById('article-status');
+    if (!state.tiktokConfigured) {
+      alert('TikTok OAuth 还没配置。需要先在 .env 设置 TIKTOK_CLIENT_KEY、TIKTOK_CLIENT_SECRET、TIKTOK_REDIRECT_URI，并在 TikTok Developer Portal 配同一个 Redirect URI。');
+      return;
+    }
+    try {
+      let account = state.channels.find(channel => channel.platform === 'tiktok');
+      if (!account) {
+        if (status) status.textContent = '正在创建默认 TikTok 账号记录...';
+        const created = await apiJson(`${API}/tiktok/accounts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            display_name: 'Lethal Animal VR',
+            source_url: 'https://www.tiktok.com/@lethalanimalvr',
+            handle: '@lethalanimalvr',
+          }),
+        });
+        account = created.data;
+      }
+      if (!account || !account.id) {
+        throw new Error('没有可授权的 TikTok 账号记录');
+      }
+      if (status) status.textContent = '正在跳转到 TikTok 授权页...';
+      const started = await apiJson(`${API}/tiktok/accounts/${account.id}/oauth/start`);
+      if (started.data && started.data.url) {
+        window.location.assign(started.data.url);
+        return;
+      }
+      throw new Error('后端没有返回 TikTok 授权链接');
+    } catch (err) {
+      if (status) status.textContent = `TikTok 授权启动失败：${err.message || err}`;
+    }
+  }
+
+  async function syncTikTokAccounts() {
+    const status = document.getElementById('article-status');
+    const accounts = state.channels.filter(channel => channel.platform === 'tiktok' && channel.oauth_connected_at);
+    if (!accounts.length) {
+      alert('还没有已授权的 TikTok 账号。请先点 TikTok+ 创建并授权。');
+      return;
+    }
+    try {
+      let imported = 0;
+      for (const account of accounts) {
+        if (status) status.textContent = `正在同步 TikTok：${account.display_name}...`;
+        const body = await apiJson(`${API}/tiktok/accounts/${account.id}/sync-videos`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limit: 50 }),
+        });
+        imported += Number(body.total || 0);
+      }
+      if (status) status.textContent = `TikTok 同步完成：${imported} 条视频。Display API 可写入播放、点赞、评论、分享；活跃数/3s/APV 等深度指标等待 Business API 或后台数据。`;
+      await loadPosts();
+    } catch (err) {
+      if (status) status.textContent = `TikTok 同步失败：${err.message || err}`;
+    }
+  }
+
   function syncControls() {
-    const sort = document.getElementById('article-sort');
-    if (sort) sort.value = state.sortKey;
     const start = document.getElementById('article-start-date');
     const end = document.getElementById('article-end-date');
     if (start) start.value = state.startDate;
@@ -499,10 +555,44 @@
         });
       });
     }
+    renderSortPanel();
     const grid = document.getElementById('article-grid-view');
     const table = document.getElementById('article-table-view');
     if (grid) grid.className = `w-9 h-8 rounded text-lg ${state.view === 'grid' ? 'bg-[#555] text-blue-400' : 'text-gray-300'}`;
     if (table) table.className = `w-9 h-8 rounded text-lg ${state.view === 'table' ? 'bg-[#555] text-blue-400' : 'text-gray-300'}`;
+  }
+
+  function renderSortPanel() {
+    const host = document.getElementById('article-sort-panel');
+    if (!host) return;
+    host.innerHTML = `
+      <div class="rounded-md border border-[#3f3f3f] bg-[#2b2b2b] px-4 py-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs text-gray-400 mr-1">排序方式</span>
+          ${sortOptions.map(option => `
+            <button
+              type="button"
+              class="article-sort-option h-8 rounded border px-3 text-xs"
+              data-sort="${esc(option.key)}"
+            >${esc(option.label)}</button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    host.querySelectorAll('.article-sort-option').forEach(el => {
+      const active = el.getAttribute('data-sort') === state.sortKey;
+      el.classList.toggle('border-blue-500', active);
+      el.classList.toggle('bg-blue-600/20', active);
+      el.classList.toggle('text-blue-200', active);
+      el.classList.toggle('border-[#4a4a4a]', !active);
+      el.classList.toggle('bg-[#303030]', !active);
+      el.classList.toggle('text-gray-200', !active);
+      el.addEventListener('click', () => {
+        state.sortKey = el.getAttribute('data-sort') || 'published_at';
+        state.page = 1;
+        render();
+      });
+    });
   }
 
   function renderSummary() {

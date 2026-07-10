@@ -28,6 +28,9 @@ export const env = {
   YOUTUBE_OAUTH_CLIENT_ID: optional('YOUTUBE_OAUTH_CLIENT_ID'),
   YOUTUBE_OAUTH_CLIENT_SECRET: optional('YOUTUBE_OAUTH_CLIENT_SECRET'),
   YOUTUBE_OAUTH_REDIRECT_URI: optional('YOUTUBE_OAUTH_REDIRECT_URI', `http://localhost:${optional('PORT', '3001')}/api/youtube/oauth/callback`),
+  TIKTOK_CLIENT_KEY: optional('TIKTOK_CLIENT_KEY'),
+  TIKTOK_CLIENT_SECRET: optional('TIKTOK_CLIENT_SECRET'),
+  TIKTOK_REDIRECT_URI: optional('TIKTOK_REDIRECT_URI', `http://localhost:${optional('PORT', '3001')}/api/tiktok/oauth/callback`),
 
   SCRAPER_HEADLESS: optional('SCRAPER_HEADLESS', 'true') === 'true',
   SCRAPER_TIMEOUT_MS: parseInt(optional('SCRAPER_TIMEOUT_MS', '60000'), 10),

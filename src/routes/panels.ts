@@ -6,6 +6,7 @@ import { AddonContentModel } from '@models/addonContentModel';
 import { EngagementModel } from '@models/engagementModel';
 import { ProductModel } from '@models/productModel';
 import { aggregateSnapshots } from '@services/panelAggregator';
+import { getPreferredFunnelAttribution } from '@services/rawMetricProjector';
 import { logger } from '@config/logger';
 import { getDb } from '@config/database';
 import type { PanelName } from '../types/panels';
@@ -54,6 +55,21 @@ function parseGranularity(req: Request): Granularity {
 function filterByGranularity<T extends { period_days?: number }>(rows: T[], g: Granularity): T[] {
   if (g === 'monthly') return rows.filter(r => (r.period_days ?? 7) >= 28 && (r.period_days ?? 7) <= 31);
   return rows.filter(r => (r.period_days ?? 7) === 7);
+}
+
+function resolveFunnelAttribution(productId: string, granularity: Granularity, explicit?: string, snapshotDate?: string): string {
+  if (explicit) return explicit;
+  if (snapshotDate) {
+    return getPreferredFunnelAttribution(productId, snapshotDate, granularity === 'monthly' ? 'month' : 'week');
+  }
+  const row = getDb().prepare(`
+    SELECT preferred_attribution
+    FROM funnel_attribution_status
+    WHERE product_id=? AND period=?
+    ORDER BY snapshot_date DESC
+    LIMIT 1
+  `).get(productId, granularity === 'monthly' ? 'month' : 'week') as { preferred_attribution?: string } | undefined;
+  return row?.preferred_attribution ?? 'last-touch surface';
 }
 
 /**
@@ -110,10 +126,33 @@ router.get('/:productId/weeks', (req: Request, res: Response) => {
       weeks = rows.map(r => r.snapshot_date);
     }
 
+    const defaultRow = !panel
+      ? getDb()
+        .prepare(`
+          SELECT o.snapshot_date
+          FROM panel_overview o
+          JOIN panel_funnel f
+            ON f.product_id = o.product_id
+           AND f.snapshot_date = o.snapshot_date
+           AND f.period_days = 7
+          JOIN panel_engagement e
+            ON e.product_id = o.product_id
+           AND e.snapshot_date = o.snapshot_date
+           AND e.period_days = 7
+          WHERE o.product_id = ?
+            AND o.period_days = 7
+          ORDER BY o.snapshot_date DESC
+          LIMIT 1
+        `)
+        .get(productId) as { snapshot_date: string } | undefined
+      : undefined;
+    const defaultWeek = defaultRow?.snapshot_date || weeks[0] || null;
+
     res.json({
       ok: true,
       data: {
         weeks,
+        defaultWeek,
         earliest: weeks[weeks.length - 1] || null,
         latest: weeks[0] || null,
         count: weeks.length,
@@ -187,9 +226,10 @@ router.get('/:productId/all', (req: Request, res: Response) => {
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const granularity = parseGranularity(req);
-  // Default funnel attribution to last-touch surface. Store/Search conversion
-  // reporting uses last-touch as the canonical surface attribution.
-  const funnelAttribution = (req.query.funnelAttribution as string | undefined) || 'last-touch surface';
+  // Default is canonical last-touch, but if last-touch for the requested period
+  // is not mature yet the raw attribution status can route to event fallback.
+  const explicitFunnelAttribution = req.query.funnelAttribution as string | undefined;
+  const funnelAttribution = resolveFunnelAttribution(productId, granularity, explicitFunnelAttribution, endDate);
 
   function pick<T>(rows: T[], range?: { startDate: string; endDate: string }): T[] {
     const filtered = filterByGranularity(rows as any[], granularity);
@@ -288,10 +328,15 @@ router.get('/:productId/funnel', (req: Request, res: Response) => {
   const productId = validateProduct(req, res);
   if (!productId) return;
 
-  const attribution = (req.query.attribution as string | undefined) || 'last-touch surface';
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const granularity = parseGranularity(req);
+  const attribution = resolveFunnelAttribution(
+    productId,
+    granularity,
+    req.query.attribution as string | undefined,
+    endDate,
+  );
 
   try {
     let data: any[];
@@ -311,7 +356,7 @@ router.get('/:productId/funnel', (req: Request, res: Response) => {
       const pullN = granularity === 'monthly' ? Math.max(limit, 24) : limit;
       data = filterByGranularity(FunnelModel.find(productId, pullN, attribution), granularity).slice(0, limit);
     }
-    res.json({ ok: true, data, total: data.length, _granularity: granularity });
+    res.json({ ok: true, data, total: data.length, _granularity: granularity, _funnelAttribution: attribution });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('Get funnel error', { message });

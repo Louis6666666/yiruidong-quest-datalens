@@ -1,4 +1,5 @@
 import { getDb } from '@config/database';
+import { projectRevenueToRaw } from '@services/rawMetricProjector';
 import type { PanelRevenue, PanelRevenueInput } from '../types/panels';
 
 function serialize(input: Partial<PanelRevenueInput>): Record<string, any> {
@@ -123,5 +124,6 @@ export const RevenueModel = {
         kpis=COALESCE(NULLIF(excluded.kpis, '[]'), panel_revenue.kpis),
         run_id=excluded.run_id
     `).run(data);
+    projectRevenueToRaw(input);
   },
 };

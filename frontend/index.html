@@ -24,6 +24,9 @@
     .tag-blue { background: rgba(59,130,246,0.15); color: #60a5fa; }
     .tag-purple { background: rgba(168,85,247,0.15); color: #c084fc; }
     .tag-orange { background: rgba(251,146,60,0.15); color: #fb923c; }
+    .metric-additive-label { color: #f8fafc !important; }
+    .metric-nonadditive-label { color: #f87171 !important; }
+    .analysis-chart-container { width: 100%; height: clamp(700px, calc(100vh - 260px), 820px); }
   .range-btn { background: rgba(30,34,53,0.8); color: #64748b; border: 1px solid #1e2235; cursor: pointer; }
   .range-btn:hover { color: #94a3b8; border-color: #334155; }
   .range-active { background: rgba(59,130,246,0.2); color: #60a5fa; border-color: #3b82f6; }
@@ -61,8 +64,7 @@
 </div>
 
 <!-- Schedule Configuration Panel (hidden by default).
-     Phase 3 (multi-task): two columns — weekly-granularity tasks on the left,
-     monthly-granularity tasks on the right. Each column has a "+ Add task"
+     Phase 3 (multi-task): weekly/monthly/daily-funnel columns. Each column has a "+ Add task"
      button. Rows show description + next-fire + last-run; click a row to
      edit (toggles inline editor), trash to delete. -->
 <div id="schedule-panel" data-min-role="operator" class="hidden border-b border-gray-800 bg-gray-900/50 px-6 py-4">
@@ -70,7 +72,7 @@
     <div class="text-sm font-semibold text-white">Scheduled Data Collection · Tasks</div>
     <div class="text-xs text-gray-500" id="schedule-status"></div>
   </div>
-  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
     <!-- Weekly granularity column -->
     <div class="border border-gray-800 rounded-lg p-3 bg-gray-900/30">
       <div class="flex items-center justify-between mb-2">
@@ -87,6 +89,32 @@
       </div>
       <div id="sched-tasks-monthly" class="space-y-2 text-xs"></div>
     </div>
+    <!-- Daily funnel column -->
+    <div class="border border-gray-800 rounded-lg p-3 bg-gray-900/30">
+      <div class="flex items-center justify-between mb-2">
+        <div class="text-xs font-semibold text-amber-400">Funnel 日更（昨天，period_days = 1）</div>
+        <button onclick="openTaskEditor('daily_funnel')" class="text-xs px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-600 text-white">+ 新任务</button>
+      </div>
+      <div id="sched-tasks-daily_funnel" class="space-y-2 text-xs"></div>
+    </div>
+  </div>
+
+  <div class="mt-4 border border-gray-800 rounded-lg p-3 bg-gray-900/30">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div>
+        <div class="text-xs font-semibold text-emerald-400">历史月度数据校验</div>
+        <div class="text-[11px] text-gray-500 mt-0.5">检查 4 周前的历史月份：用月度数据校验 revenue / funnel events / entitlements 等可叠加指标。</div>
+      </div>
+      <button onclick="runMonthlyAudit()" id="btn-monthly-audit"
+        class="text-xs px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white">
+        检查历史月度数据
+      </button>
+      <button onclick="fetchMissingMonthlyBaselines()" id="btn-fetch-monthly-missing"
+        class="text-xs px-3 py-1.5 rounded bg-amber-700 hover:bg-amber-600 text-white">
+        补抓缺失月度基准
+      </button>
+    </div>
+    <div id="monthly-audit-result" class="mt-3 text-xs text-gray-400"></div>
   </div>
 
   <!-- Inline task editor modal-like inset -->
@@ -134,16 +162,34 @@
   </div>
 </div>
 
-<!-- Top-level Mode Switch (Single Product / Comparison Analysis) -->
-<div class="px-6 pt-4 pb-0 flex items-center gap-2 border-b border-gray-800">
-  <button onclick="showMode('single')" id="mode-tab-single"
-    class="mode-tab tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">📊 单品数据</button>
-  <button onclick="showMode('compare')" id="mode-tab-compare"
-    class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">🔬 对比分析</button>
-  <button onclick="showMode('finance')" id="mode-tab-finance"
-    class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">💰 财务分析</button>
-  <button onclick="showMode('article')" id="mode-tab-article"
-    class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">内容报告</button>
+<!-- Top-level Mode Switch -->
+<div class="px-6 pt-4 pb-3 border-b border-gray-800 space-y-3">
+  <div class="flex items-center gap-2">
+    <button onclick="showModeGroup('product')" id="mode-group-product"
+      class="mode-group-tab tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">产品数据分析</button>
+    <button onclick="showModeGroup('market')" id="mode-group-market"
+      class="mode-group-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">市场社媒社群</button>
+    <button onclick="showModeGroup('users')" id="mode-group-users"
+      class="mode-group-tab tab-inactive hidden px-4 py-2 rounded-lg text-sm font-semibold transition-all">用户管理</button>
+  </div>
+  <div class="flex items-center gap-2" id="mode-subnav-product">
+    <button onclick="showMode('single')" id="mode-tab-single"
+      class="mode-tab tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">单品数据</button>
+    <button onclick="showMode('compare')" id="mode-tab-compare"
+      class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">对比分析</button>
+    <button onclick="showMode('finance')" id="mode-tab-finance"
+      class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">财务分析</button>
+    <button onclick="showMode('productRevenue')" id="mode-tab-productRevenue"
+      class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">产品收入分析</button>
+    <button onclick="showMode('dataAnalysis')" id="mode-tab-dataAnalysis"
+      class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">数据分析</button>
+    <button onclick="showMode('adminDatabase')" id="mode-tab-adminDatabase"
+      class="mode-tab tab-inactive hidden px-4 py-2 rounded-lg text-sm font-semibold transition-all">管理员数据库</button>
+  </div>
+  <div class="hidden flex items-center gap-2" id="mode-subnav-market">
+    <button onclick="showMode('article')" id="mode-tab-article"
+      class="mode-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">内容报告</button>
+  </div>
 </div>
 
 <!-- ── Mode: Single Product ── -->
@@ -167,6 +213,7 @@
     <div class="text-right">
       <!-- Granularity toggle: weekly (default) | monthly -->
       <div class="flex items-center gap-1 justify-end mb-1.5">
+        <button onclick="setGranularity('daily')" id="gran-daily" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">日</button>
         <button onclick="setGranularity('weekly')" id="gran-weekly" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all">周</button>
         <button onclick="setGranularity('monthly')" id="gran-monthly" class="preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all">月</button>
       </div>
@@ -227,7 +274,6 @@
   <button onclick="showPanel('funnel')" id="tab-funnel" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Funnel</button>
   <button onclick="showPanel('revenue')" id="tab-revenue" class="has-revenue tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Revenue</button>
   <button onclick="showPanel('engagement')" id="tab-engagement" class="tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">User Engagement</button>
-  <button onclick="showPanel('addon')" id="tab-addon" class="has-revenue tab-inactive py-2 rounded-lg text-sm font-medium transition-all text-center">Add-on Content</button>
 </div>
 
 <!-- Main Content -->
@@ -355,15 +401,10 @@
           class="tab-active px-3 py-1 rounded-md text-xs font-semibold transition-all">Last-touch Surface</button>
       </div>
       <div id="funnel-day-controls" class="hidden flex flex-wrap items-center gap-2 justify-end">
-        <span class="text-xs text-gray-500">Day range:</span>
-        <button onclick="setFunnelDayPreset('all')" id="funnel-day-all"
-          class="preset-btn px-2 py-1 rounded text-xs font-medium bg-blue-600 text-white transition-all">All</button>
-        <label class="text-xs text-gray-500">From</label>
-        <input id="funnel-day-start" onchange="onFunnelDayRangeChange()" type="date"
+        <label for="funnel-day-select" class="text-xs text-gray-500">Date:</label>
+        <select id="funnel-day-select" onchange="onFunnelDaySelectChange()"
           class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500">
-        <label class="text-xs text-gray-500">To</label>
-        <input id="funnel-day-end" onchange="onFunnelDayRangeChange()" type="date"
-          class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-blue-500">
+        </select>
       </div>
     </div>
 
@@ -550,6 +591,51 @@
         <div class="chart-container" id="chart-revenue-refunds-pie"></div>
       </div>
     </div>
+
+    <!-- Add-on content details now live under Revenue -->
+    <div class="mt-6 mb-3">
+      <div class="text-sm font-semibold text-gray-200">Add-on content details</div>
+    </div>
+    <div id="addon-kpi-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="text-sm font-semibold text-gray-300">Add-on content time series</div>
+          <div class="flex items-center gap-2">
+            <div class="text-base font-bold text-orange-400" id="kpi-card-addon-ts">—</div>
+            <div class="flex gap-1 flex-wrap">
+              <button onclick="switchCardTab('addon-ts','ent')" data-cardtab="addon-ts-ent"
+                class="tab-active px-2 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
+              <button onclick="switchCardTab('addon-ts','bundles')" data-cardtab="addon-ts-bundles"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">Bundles</button>
+              <button onclick="switchCardTab('addon-ts','ftrecur')" data-cardtab="addon-ts-ftrecur"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="First-time vs recurring">First-time</button>
+              <button onclick="switchCardTab('addon-ts','arpu')" data-cardtab="addon-ts-arpu"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">ARPU</button>
+              <button onclick="switchCardTab('addon-ts','arppu')" data-cardtab="addon-ts-arppu"
+                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">ARPPU</button>
+            </div>
+          </div>
+        </div>
+        <div id="addon-ts-ent" class="card-tab-content"><div class="chart-container" id="chart-addon-entitlements"></div></div>
+        <div id="addon-ts-bundles" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-bundles"></div></div>
+        <div id="addon-ts-ftrecur" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-first-recurring"></div></div>
+        <div id="addon-ts-arpu" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-arpu"></div></div>
+        <div id="addon-ts-arppu" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-arppu"></div></div>
+      </div>
+      <div class="card p-4" style="min-height:336px">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Entitlement sources</div>
+        <div id="addon-sources-table" class="overflow-x-auto"></div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div class="card p-4" style="min-height:336px">
+        <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content items</div>
+        <div id="addon-items-table" class="overflow-x-auto"></div>
+      </div>
+    </div>
   </div>
 
   <!-- ===== ENGAGEMENT PANEL ===== -->
@@ -626,56 +712,151 @@
     </div>
   </div>
 
-  <!-- ===== ADDON CONTENT PANEL ===== -->
-  <div id="panel-addon" class="hidden">
-    <!-- KPI Row (from DOM-scraped values) -->
-    <div id="addon-kpi-row" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
-
-    <!-- Row 1: Add-on content time series (5 tabs) | Entitlement sources -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-      <div class="card p-4">
-        <div class="flex items-center justify-between mb-3">
-          <div class="text-sm font-semibold text-gray-300">Add-on content time series</div>
-          <div class="flex items-center gap-2">
-            <div class="text-base font-bold text-orange-400" id="kpi-card-addon-ts">—</div>
-            <div class="flex gap-1 flex-wrap">
-              <button onclick="switchCardTab('addon-ts','ent')" data-cardtab="addon-ts-ent"
-                class="tab-active px-2 py-1 rounded-md text-xs font-semibold transition-all">Entitlements</button>
-              <button onclick="switchCardTab('addon-ts','bundles')" data-cardtab="addon-ts-bundles"
-                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">Bundles</button>
-              <button onclick="switchCardTab('addon-ts','ftrecur')" data-cardtab="addon-ts-ftrecur"
-                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all" title="First-time vs recurring">First-time</button>
-              <button onclick="switchCardTab('addon-ts','arpu')" data-cardtab="addon-ts-arpu"
-                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">ARPU</button>
-              <button onclick="switchCardTab('addon-ts','arppu')" data-cardtab="addon-ts-arppu"
-                class="tab-inactive px-2 py-1 rounded-md text-xs font-semibold transition-all">ARPPU</button>
-            </div>
-          </div>
-        </div>
-        <div id="addon-ts-ent" class="card-tab-content"><div class="chart-container" id="chart-addon-entitlements"></div></div>
-        <div id="addon-ts-bundles" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-bundles"></div></div>
-        <div id="addon-ts-ftrecur" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-first-recurring"></div></div>
-        <div id="addon-ts-arpu" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-arpu"></div></div>
-        <div id="addon-ts-arppu" class="card-tab-content hidden"><div class="chart-container" id="chart-addon-arppu"></div></div>
-      </div>
-      <div class="card p-4" style="min-height:336px">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Entitlement sources</div>
-        <div id="addon-sources-table" class="overflow-x-auto"></div>
-      </div>
-    </div>
-
-    <!-- Row 2: Add-on content items -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-      <div class="card p-4" style="min-height:336px">
-        <div class="text-sm font-semibold text-gray-300 mb-3">Add-on content items</div>
-        <div id="addon-items-table" class="overflow-x-auto"></div>
-      </div>
-    </div>
-  </div>
-
 </div>
 
 </div><!-- /#mode-single -->
+
+<!-- ── Mode: Product Revenue Analysis ── -->
+<div id="mode-productRevenue" class="hidden"></div>
+
+<!-- ── Mode: Data Analysis ── -->
+<div id="mode-dataAnalysis" class="hidden">
+  <div class="px-6 pt-4 pb-0 flex flex-wrap items-center gap-2">
+    <button onclick="showDataAnalysisBranch('exposureConversion')" id="data-analysis-tab-exposureConversion"
+      class="data-analysis-tab tab-active px-4 py-2 rounded-lg text-sm font-semibold transition-all">曝光到转化线</button>
+    <button onclick="showDataAnalysisBranch('userBehavior')" id="data-analysis-tab-userBehavior"
+      class="data-analysis-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">用户行为线</button>
+    <button onclick="showDataAnalysisBranch('revenue')" id="data-analysis-tab-revenue"
+      class="data-analysis-tab tab-inactive px-4 py-2 rounded-lg text-sm font-semibold transition-all">收入线</button>
+  </div>
+  <div class="px-6 py-4">
+    <div id="data-analysis-exposureConversion" class="data-analysis-branch">
+      <div class="flex flex-col gap-4">
+        <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-bold text-white">曝光到转化线</h2>
+            <p class="text-sm text-slate-400 mt-1">默认使用 last-touch surface，跟踪曝光、点击、转化和新增愿望单的趋势与转化效率。</p>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <label for="analysis-product-select" class="text-xs text-slate-500">产品:</label>
+              <select id="analysis-product-select" onchange="onAnalysisProductChange()"
+                class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1 w-72 focus:outline-none focus:border-blue-500"></select>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 self-start">
+            <span class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-300">Last-touch surface</span>
+            <div class="flex items-center rounded-lg border border-slate-700 bg-slate-900 p-1">
+              <button onclick="showExposureSurface('All')" id="exposure-surface-All"
+                class="exposure-surface-tab tab-active px-3 py-1.5 rounded-md text-sm font-semibold transition-all">全部</button>
+              <button onclick="showExposureSurface('Search')" id="exposure-surface-Search"
+                class="exposure-surface-tab tab-inactive px-3 py-1.5 rounded-md text-sm font-semibold transition-all">Search</button>
+              <button onclick="showExposureSurface('Store')" id="exposure-surface-Store"
+                class="exposure-surface-tab tab-inactive px-3 py-1.5 rounded-md text-sm font-semibold transition-all">Store</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Reach</div>
+            <div class="text-3xl font-bold text-white" id="analysis-kpi-reach">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">曝光</div>
+          </div>
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Clicks</div>
+            <div class="text-3xl font-bold text-white" id="analysis-kpi-clicks">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">点击</div>
+          </div>
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Conversions</div>
+            <div class="text-3xl font-bold text-white" id="analysis-kpi-conversions">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">转化</div>
+          </div>
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Wishlist adds</div>
+            <div class="text-3xl font-bold text-white" id="analysis-kpi-wishlist">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">新增愿望单</div>
+          </div>
+        </div>
+
+        <div id="analysis-range-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+
+        <div id="analysis-surface-note" class="hidden rounded-lg border border-amber-800/60 bg-amber-950/30 px-4 py-3 text-xs text-amber-200"></div>
+
+        <div class="grid grid-cols-1 gap-4">
+          <div class="card p-4">
+            <div class="flex items-start justify-between gap-3 mb-3">
+              <div>
+                <div class="text-base font-bold text-white">曝光到转化综合趋势</div>
+                <div class="text-xs text-slate-500 mt-1">同一日期轴，数量与转化百分比分面展示</div>
+              </div>
+            </div>
+            <div class="analysis-chart-container" id="analysis-chart-exposure-combined"></div>
+            <div class="mt-4 overflow-x-auto" id="analysis-week-table"></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+    <div id="data-analysis-userBehavior" class="data-analysis-branch hidden">
+      <div class="flex flex-col gap-4">
+        <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-bold text-white">用户行为线</h2>
+            <p class="text-sm text-slate-400 mt-1">用 Engagement 数据拆解用户有没有来、来了玩多久、后面是否回来。</p>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <label for="behavior-product-select" class="text-xs text-slate-500">产品:</label>
+              <select id="behavior-product-select" onchange="onBehaviorProductChange()"
+                class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1 w-72 focus:outline-none focus:border-blue-500"></select>
+            </div>
+          </div>
+        </div>
+
+        <div id="behavior-range-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Active users</div>
+            <div class="text-3xl font-bold text-white" id="behavior-kpi-active">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">当前范围活跃</div>
+          </div>
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">New users</div>
+            <div class="text-3xl font-bold text-white" id="behavior-kpi-new">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">当前范围新增</div>
+          </div>
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Retained users 7d</div>
+            <div class="text-3xl font-bold text-white" id="behavior-kpi-retained-7d">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">7天留存用户</div>
+          </div>
+          <div class="stat-card p-4">
+            <div class="text-xs text-slate-400 mb-1">Paid users proxy</div>
+            <div class="text-3xl font-bold text-white" id="behavior-kpi-paid">—</div>
+            <div class="text-xs font-semibold text-slate-500 mt-2">付费用户 proxy</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div class="card p-4">
+            <div class="mb-3">
+              <div class="text-base font-bold text-white">Active / New / Retained 7d / Paid 趋势</div>
+              <div class="text-xs text-slate-500 mt-1">当前看活跃、新增、7 天留存和付费用户 proxy。</div>
+            </div>
+            <div class="chart-lg" style="height: 420px;" id="behavior-chart-active-composition"></div>
+          </div>
+          <div class="card p-4">
+            <div class="mb-3">
+              <div class="text-base font-bold text-white">具体数据</div>
+              <div class="text-xs text-slate-500 mt-1">Paid users proxy 来自 add-on first-time / recurring entitlements。</div>
+            </div>
+            <div class="max-h-[420px] overflow-auto" id="behavior-composition-table"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="data-analysis-revenue" class="data-analysis-branch hidden"></div>
+  </div>
+</div>
 
 <!-- ── Mode: Comparison Analysis ── -->
 <div id="mode-compare" class="hidden">
@@ -743,6 +924,16 @@
   <div id="article-report-root"></div>
 </div><!-- /#mode-article -->
 
+<!-- ── Mode: Admin Database ── -->
+<div id="mode-adminDatabase" class="hidden">
+  <div id="admin-database-root"></div>
+</div><!-- /#mode-adminDatabase -->
+
+<!-- ── Mode: User Management ── -->
+<div id="mode-userManagement" class="hidden">
+  <div id="users-page-root"></div>
+</div><!-- /#mode-userManagement -->
+
 <!-- Footer -->
 <div class="px-6 py-3 border-t border-gray-800 text-xs text-gray-600 flex justify-between">
   <span>Quest DataLens v0.1 · Data Source: Meta Horizon Store Analytics</span>
@@ -751,9 +942,10 @@
 
 <script src="./periodUtils.js"></script>
 <script src="./chartUtils.js"></script>
-<script src="./comparePage.js"></script>
+<script src="./comparePage.js?v=20260706-month-range"></script>
 <script src="./financePage.js"></script>
-<script src="./articleReportPage.js?v=20260616-youtube-summary"></script>
+<script src="./articleReportPage.js?v=20260630-tiktok-oauth"></script>
+<script src="./adminDatabasePage.js?v=20260708-admin-db"></script>
 <script src="./loginPage.js"></script>
 <script src="./usersPage.js"></script>
 <script>
@@ -778,10 +970,10 @@ let selectedFunnelDayStart = '';
 let selectedFunnelDayEnd = '';
 let lastFunnelDayBoundsKey = '';
 
-// Granularity state (Phase 3 monthly view). 'weekly' is the legacy default
-// and aggregates per-day CSV-derived series; 'monthly' reads dedicated
-// period_days >= 28 rows scraped via DOM-only (feedback_monthly_no_csv.md).
-let currentGranularity = 'weekly'; // 'weekly' | 'monthly'
+// Granularity state. 'daily' is a single-product Funnel-only view backed by
+// the latest 7 available daily funnel points; other panels keep using the
+// latest weekly data source.
+let currentGranularity = 'weekly'; // 'daily' | 'weekly' | 'monthly'
 let availableMonths = [];          // ['YYYY-MM-DD' month-end strings, newest first]
 let selectedStartMonth = '';       // 'YYYY-MM-DD' month-end of range start
 let selectedEndMonth = '';         // 'YYYY-MM-DD' month-end of range end (== start for single-month)
@@ -810,16 +1002,17 @@ function sumField(rows, key) {
 }
 
 function getFunnelDayBounds(f) {
-  const dates = (f?.ts_funnel || [])
+  const dates = [...new Set((f?.ts_funnel || [])
     .map(row => String(row.date || '').slice(0, 10))
-    .filter(Boolean)
-    .sort();
+    .filter(Boolean))]
+    .sort()
+    .slice(-7);
   if (!dates.length) return null;
-  return { min: dates[0], max: dates[dates.length - 1], key: `${dates[0]}..${dates[dates.length - 1]}` };
+  return { min: dates[0], max: dates[dates.length - 1], dates, key: dates.join('|') };
 }
 
 function isFullFunnelDayRange(bounds) {
-  return !!bounds && selectedFunnelDayStart === bounds.min && selectedFunnelDayEnd === bounds.max;
+  return currentGranularity !== 'daily' || (!!bounds && selectedFunnelDayStart === bounds.min && selectedFunnelDayEnd === bounds.max);
 }
 
 function ensureFunnelDayRange(f) {
@@ -831,12 +1024,13 @@ function ensureFunnelDayRange(f) {
     return null;
   }
   if (lastFunnelDayBoundsKey !== bounds.key || !selectedFunnelDayStart || !selectedFunnelDayEnd) {
-    selectedFunnelDayStart = bounds.min;
+    selectedFunnelDayStart = bounds.max;
     selectedFunnelDayEnd = bounds.max;
     lastFunnelDayBoundsKey = bounds.key;
   }
   if (selectedFunnelDayStart < bounds.min) selectedFunnelDayStart = bounds.min;
   if (selectedFunnelDayEnd > bounds.max) selectedFunnelDayEnd = bounds.max;
+  if (currentGranularity === 'daily') selectedFunnelDayEnd = selectedFunnelDayStart;
   if (selectedFunnelDayStart > selectedFunnelDayEnd) selectedFunnelDayStart = selectedFunnelDayEnd;
   return bounds;
 }
@@ -845,38 +1039,31 @@ function updateFunnelDayControls(f) {
   const controls = document.getElementById('funnel-day-controls');
   if (!controls) return null;
   const bounds = ensureFunnelDayRange(f);
-  if (!bounds) {
+  if (!bounds || currentGranularity !== 'daily') {
     controls.classList.add('hidden');
     return null;
   }
   controls.classList.remove('hidden');
-  const startEl = document.getElementById('funnel-day-start');
-  const endEl = document.getElementById('funnel-day-end');
-  for (const el of [startEl, endEl]) {
-    if (!el) continue;
-    el.min = bounds.min;
-    el.max = bounds.max;
+  const select = document.getElementById('funnel-day-select');
+  if (select) {
+    const fmtDay = d => {
+      const date = new Date(d + 'T00:00:00');
+      return date.toLocaleDateString('en', { month: 'short', day: 'numeric', weekday: 'short' });
+    };
+    select.innerHTML = bounds.dates.map(d =>
+      `<option value="${d}" ${d === selectedFunnelDayStart ? 'selected' : ''}>${fmtDay(d)}</option>`
+    ).join('');
+    select.value = selectedFunnelDayStart;
   }
-  if (startEl) startEl.value = selectedFunnelDayStart;
-  if (endEl) endEl.value = selectedFunnelDayEnd;
-  const allBtn = document.getElementById('funnel-day-all');
-  if (allBtn) {
-    allBtn.className = isFullFunnelDayRange(bounds)
-      ? 'preset-btn px-2 py-1 rounded text-xs font-medium bg-blue-600 text-white transition-all'
-      : 'preset-btn px-2 py-1 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
-  }
+  updatePeriodHeader();
   return bounds;
 }
 
-function onFunnelDayRangeChange() {
-  const startEl = document.getElementById('funnel-day-start');
-  const endEl = document.getElementById('funnel-day-end');
-  selectedFunnelDayStart = startEl?.value || selectedFunnelDayStart;
-  selectedFunnelDayEnd = endEl?.value || selectedFunnelDayEnd;
-  if (selectedFunnelDayStart > selectedFunnelDayEnd) {
-    selectedFunnelDayEnd = selectedFunnelDayStart;
-    if (endEl) endEl.value = selectedFunnelDayEnd;
-  }
+function onFunnelDaySelectChange() {
+  const select = document.getElementById('funnel-day-select');
+  selectedFunnelDayStart = select?.value || selectedFunnelDayStart;
+  selectedFunnelDayEnd = selectedFunnelDayStart;
+  updatePeriodHeader();
   renderFunnel();
 }
 
@@ -941,6 +1128,11 @@ function buildFunnelForDayRange(f, bounds) {
 
 /** Update period label and granularity text in header */
 function updatePeriodHeader() {
+  if (currentGranularity === 'daily') {
+    document.getElementById('period-label').textContent = selectedFunnelDayStart || 'Latest funnel day';
+    document.getElementById('granularity-label').textContent = 'daily · funnel only · latest 7 days';
+    return;
+  }
   if (currentGranularity === 'monthly') {
     const label = (selectedStartMonth && selectedEndMonth)
       ? (selectedStartMonth === selectedEndMonth
@@ -989,7 +1181,7 @@ function getWeekSunday(dateStr) {
 }
 
 /** Build week dropdown options from /weeks API response, grouped by year */
-function buildWeekDropdowns(weekDates) {
+function buildWeekDropdowns(weekDates, defaultWeekDate = null) {
   const weekMap = new Map();
   for (const sd of weekDates) {
     const monday = getWeekMonday(sd);
@@ -1038,8 +1230,10 @@ function buildWeekDropdowns(weekDates) {
   endEl.innerHTML = optionsHtml;
 
   if (availableWeeks.length > 0) {
-    selectedStartWeek = availableWeeks[availableWeeks.length - 1].monday;
-    selectedEndWeek = availableWeeks[availableWeeks.length - 1].monday;
+    const defaultMonday = defaultWeekDate ? getWeekMonday(defaultWeekDate) : null;
+    const defaultWeek = availableWeeks.find(w => w.monday === defaultMonday) || availableWeeks[availableWeeks.length - 1];
+    selectedStartWeek = defaultWeek.monday;
+    selectedEndWeek = defaultWeek.monday;
     startEl.value = selectedStartWeek;
     endEl.value = selectedEndWeek;
   }
@@ -1112,6 +1306,10 @@ function getSelectedDateRange() {
     const [sy, sm] = selectedStartMonth.split('-');
     return { startDate: `${sy}-${sm}-01`, endDate: selectedEndMonth };
   }
+  if (currentGranularity === 'daily' && availableWeeks.length) {
+    const latest = availableWeeks[availableWeeks.length - 1];
+    return { startDate: latest.monday, endDate: latest.sunday };
+  }
   const rangeEndWeek = availableWeeks.find(w => w.monday === selectedEndWeek);
   const rangeEnd = rangeEndWeek ? rangeEndWeek.sunday : getWeekSunday(selectedEndWeek);
   return { startDate: selectedStartWeek, endDate: rangeEnd };
@@ -1124,6 +1322,7 @@ function getSelectedDateRange() {
  * and surface a banner (see updateMultiPeriodNotice / maskKpisIfMulti).
  */
 function isSingleUnit() {
+  if (currentGranularity === 'daily') return true;
   if (currentGranularity === 'monthly') {
     return !!selectedStartMonth && selectedStartMonth === selectedEndMonth;
   }
@@ -1194,12 +1393,17 @@ function formatMonthLabel(snapshotDate) {
 
 /** Switch between weekly and monthly granularity. */
 async function setGranularity(g) {
+  if (!['daily', 'weekly', 'monthly'].includes(g)) return;
   if (g === currentGranularity) return;
   currentGranularity = g;
 
   // Toggle button styling
+  const dayBtn = document.getElementById('gran-daily');
   const wkBtn = document.getElementById('gran-weekly');
   const moBtn = document.getElementById('gran-monthly');
+  dayBtn.className = g === 'daily'
+    ? 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all'
+    : 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
   wkBtn.className = g === 'weekly'
     ? 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-blue-600 text-white transition-all'
     : 'preset-btn px-2 py-0.5 rounded text-xs font-medium bg-gray-800 text-gray-400 hover:bg-gray-700 transition-all';
@@ -1211,7 +1415,13 @@ async function setGranularity(g) {
   document.getElementById('weekly-controls').style.display = g === 'weekly' ? '' : 'none';
   document.getElementById('monthly-controls').style.display = g === 'monthly' ? '' : 'none';
 
-  if (g === 'monthly') {
+  if (g === 'daily') {
+    selectedFunnelDayStart = '';
+    selectedFunnelDayEnd = '';
+    lastFunnelDayBoundsKey = '';
+    updatePeriodHeader();
+    fetchAggregatedData();
+  } else if (g === 'monthly') {
     if (availableMonths.length === 0) {
       await loadMonths();
     }
@@ -1401,8 +1611,10 @@ async function fetchAggregatedData() {
     for (const name of Object.keys(chartsInited)) {
       if (chartsInited[name]) {
         renderPanel(name);
+        annotateMetricLabels(document.getElementById('panel-' + name));
       }
     }
+    if (currentMode === 'dataAnalysis') renderCurrentDataAnalysisBranch();
   } catch (err) {
     console.error('[Q] Failed to fetch aggregated data:', err);
   }
@@ -1671,26 +1883,95 @@ function renderKpiCards(containerId, cards) {
   el.innerHTML = cards.map((card, i) => {
     const color = card.color || colors[i % colors.length];
     return `<div class="stat-card p-4">
-      <div class="text-xs text-gray-500 mb-1">${card.label}</div>
+      <div class="text-xs ${metricLabelClass(card.label)} mb-1">${card.label}</div>
       <div class="text-2xl font-bold ${color}">${card.value ?? '—'}</div>
     </div>`;
   }).join('');
 }
 
-// ── Top-level mode switch (single-product / compare) ─────────────────────────
+function metricAggregationKind(label) {
+  const t = String(label || '').toLowerCase();
+  if (!t.trim()) return null;
+  if (
+    /active users?|活跃用户|dau|wau|mau|reach|曝光|触达/.test(t) ||
+    /avg|average|平均|arpu|arppu|rate|ratio|率|留存|retention|retained|resurrected|回流/.test(t) ||
+    /lifetime|累计|rating|评分|top countries|surface rate|active wishlists/.test(t) ||
+    /付费用户数\s*·\s*内购|iap 推算/.test(t)
+  ) return 'nonadditive';
+  if (
+    /revenue|收入|sales|退款|refund|copies|销量|entitlements?|授权|转化|installs?|安装/.test(t) ||
+    /clicks?|点击|conversions?|wishlist|愿望单|bundles?|first-time|新增用户|new users?/.test(t)
+  ) return 'additive';
+  return null;
+}
+
+function metricLabelClass(label) {
+  const kind = metricAggregationKind(label);
+  if (kind === 'nonadditive') return 'metric-nonadditive-label';
+  if (kind === 'additive') return 'metric-additive-label';
+  return 'text-gray-500';
+}
+
+function annotateMetricLabels(root = document) {
+  const selector = [
+    '#mode-single .card .text-sm.font-semibold',
+    '#mode-single .stat-card .text-xs',
+    '#mode-single th',
+  ].join(',');
+  root.querySelectorAll(selector).forEach(el => {
+    const kind = metricAggregationKind(el.textContent);
+    if (!kind) return;
+    el.classList.remove('text-gray-300', 'text-gray-400', 'text-gray-500', 'metric-additive-label', 'metric-nonadditive-label');
+    el.classList.add(kind === 'nonadditive' ? 'metric-nonadditive-label' : 'metric-additive-label');
+  });
+}
+
+// ── Top-level mode switch ────────────────────────────────────────────────────
 let currentMode = 'single';
+const MODE_GROUPS = {
+  product: ['single', 'compare', 'finance', 'productRevenue', 'dataAnalysis', 'adminDatabase'],
+  market: ['article'],
+  users: ['userManagement'],
+};
+
+function modeGroupFor(name) {
+  if (MODE_GROUPS.users.includes(name)) return 'users';
+  return MODE_GROUPS.market.includes(name) ? 'market' : 'product';
+}
+
+function setNavPillActive(el, active) {
+  if (!el) return;
+  el.classList.toggle('tab-active', active);
+  el.classList.toggle('tab-inactive', !active);
+}
+
+function showModeGroup(group) {
+  const modes = MODE_GROUPS[group];
+  if (!modes) return;
+  showMode(modes.includes(currentMode) ? currentMode : modes[0]);
+}
+
 function showMode(name) {
-  if (name !== 'single' && name !== 'compare' && name !== 'finance' && name !== 'article') return;
+  if (name !== 'single' && name !== 'productRevenue' && name !== 'dataAnalysis' && name !== 'adminDatabase' && name !== 'compare' && name !== 'finance' && name !== 'article' && name !== 'userManagement') return;
+  if ((name === 'userManagement' || name === 'adminDatabase') && !canOpenUserManagement(window.currentUser)) return;
   currentMode = name;
+  const group = modeGroupFor(name);
   document.getElementById('mode-single').classList.toggle('hidden', name !== 'single');
+  document.getElementById('mode-productRevenue').classList.toggle('hidden', name !== 'productRevenue');
+  document.getElementById('mode-dataAnalysis').classList.toggle('hidden', name !== 'dataAnalysis');
+  document.getElementById('mode-adminDatabase')?.classList.toggle('hidden', name !== 'adminDatabase');
   document.getElementById('mode-compare').classList.toggle('hidden', name !== 'compare');
   document.getElementById('mode-finance').classList.toggle('hidden', name !== 'finance');
   document.getElementById('mode-article').classList.toggle('hidden', name !== 'article');
+  document.getElementById('mode-userManagement')?.classList.toggle('hidden', name !== 'userManagement');
+  setNavPillActive(document.getElementById('mode-group-product'), group === 'product');
+  setNavPillActive(document.getElementById('mode-group-market'), group === 'market');
+  setNavPillActive(document.getElementById('mode-group-users'), group === 'users');
+  document.getElementById('mode-subnav-product')?.classList.toggle('hidden', group !== 'product');
+  document.getElementById('mode-subnav-market')?.classList.toggle('hidden', group !== 'market');
   document.querySelectorAll('.mode-tab').forEach(el => {
-    el.className = el.className.replace('tab-active', 'tab-inactive');
+    setNavPillActive(el, el.id === 'mode-tab-' + name);
   });
-  const tab = document.getElementById('mode-tab-' + name);
-  tab.className = tab.className.replace('tab-inactive', 'tab-active');
   // Lazy-init compare/finance pages on first visit; each manages own fetches.
   if (name === 'compare' && typeof ComparePage !== 'undefined') {
     ComparePage.activate({ products: window.allProducts || [] });
@@ -1701,17 +1982,1687 @@ function showMode(name) {
   if (name === 'article' && typeof ArticleReportPage !== 'undefined') {
     ArticleReportPage.activate({ products: window.allProducts || [] });
   }
+  if (name === 'dataAnalysis') {
+    showDataAnalysisBranch(window.currentDataAnalysisBranch || 'exposureConversion');
+    renderCurrentDataAnalysisBranch();
+  }
+  if (name === 'userManagement' && window.UsersPage) {
+    window.UsersPage.renderInline();
+  }
+  if (name === 'adminDatabase' && window.AdminDatabasePage) {
+    window.AdminDatabasePage.activate();
+  }
+}
+
+window.currentDataAnalysisBranch = 'exposureConversion';
+function showDataAnalysisBranch(name) {
+  if (name !== 'exposureConversion' && name !== 'userBehavior' && name !== 'revenue') return;
+  window.currentDataAnalysisBranch = name;
+  document.querySelectorAll('.data-analysis-branch').forEach(el => {
+    el.classList.toggle('hidden', el.id !== 'data-analysis-' + name);
+  });
+  document.querySelectorAll('.data-analysis-tab').forEach(el => {
+    setNavPillActive(el, el.id === 'data-analysis-tab-' + name);
+  });
+  renderCurrentDataAnalysisBranch();
+}
+
+function renderCurrentDataAnalysisBranch() {
+  if (window.currentDataAnalysisBranch === 'exposureConversion') renderExposureConversionAnalysis();
+  else if (window.currentDataAnalysisBranch === 'userBehavior') renderUserBehaviorAnalysis();
+  else if (window.currentDataAnalysisBranch === 'revenue') renderRevenueLineAnalysis();
+}
+
+window.currentExposureSurface = 'All';
+function showExposureSurface(name) {
+  if (name !== 'All' && name !== 'Search' && name !== 'Store') return;
+  window.currentExposureSurface = name;
+  document.querySelectorAll('.exposure-surface-tab').forEach(el => {
+    setNavPillActive(el, el.id === 'exposure-surface-' + name);
+  });
+  renderExposureConversionAnalysis();
+}
+
+function sumMetricRows(rows, key) {
+  return rows.reduce((sum, row) => sum + (Number(row?.[key]) || 0), 0);
+}
+
+function pct(numerator, denominator) {
+  const n = Number(numerator) || 0;
+  const d = Number(denominator) || 0;
+  return d > 0 ? n / d : null;
+}
+
+function renderPercentTrendChart(id, dates, series) {
+  const c = baseChart(id);
+  if (!c) return;
+  const adapt = adaptiveChart(dates.length);
+  const xa = buildDateXAxes(dates, adapt.axisLabel);
+  const dz = adapt.dataZoom && adapt.dataZoom.length
+    ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
+  c.setOption({
+    backgroundColor: 'transparent',
+    tooltip: { ...CHART_OPTS.tooltip, trigger: 'axis', formatter: dateTooltipFormatter(v => v == null ? '—' : (v * 100).toFixed(2) + '%') },
+    legend: { bottom: 0, left: 'center', textStyle: { color: '#94a3b8', fontSize: 11 } },
+    grid: { ...CHART_OPTS.grid, bottom: adapt.gridBottom + xa.extraGridBottom },
+    xAxis: xa.xAxis,
+    yAxis: { type: 'value', ...CHART_OPTS.axisStyle, axisLabel: { formatter: v => (v * 100).toFixed(0) + '%', color: '#64748b', fontSize: 11 } },
+    dataZoom: dz,
+    series: series.map((s, i) => ({
+      name: s.name,
+      type: 'line',
+      data: s.data,
+      smooth: true,
+      connectNulls: false,
+      lineStyle: { color: CHART_OPTS.colors[i], width: 2 },
+      itemStyle: { color: CHART_OPTS.colors[i] },
+      areaStyle: s.area ? { color: CHART_OPTS.colors[i] + '22' } : undefined,
+      showSymbol: adapt.showSymbol,
+      symbolSize: adapt.symbolSize,
+    })),
+  });
+}
+
+function renderExposureCombinedChart(id, dates, rows) {
+  const c = baseChart(id);
+  if (!c) return;
+  const adapt = adaptiveChart(dates.length);
+  const metricPanels = [
+    { name: '曝光', key: 'reach', color: '#38bdf8', top: '4%', height: '19%' },
+    { name: '点击', key: 'clicks', color: '#14b8a6', top: '28%', height: '19%' },
+    { name: '转化', key: 'conversions', color: '#f59e0b', top: '52%', height: '19%' },
+    { name: '新增愿望单', key: 'wishlist_adds', color: '#a855f7', top: '76%', height: '19%' },
+  ];
+  const panelCount = metricPanels.length;
+  const xAxes = Array.from({ length: panelCount }, (_, i) => ({
+    type: 'category',
+    gridIndex: i,
+    data: dates,
+    axisLine: { lineStyle: { color: '#2a2d3e' } },
+    axisTick: { show: i === panelCount - 1 },
+    axisLabel: {
+      show: i === panelCount - 1,
+      color: '#64748b',
+      fontSize: 11,
+      formatter: v => (typeof v === 'string' && v.length >= 10 ? v.slice(5) : v),
+      ...adapt.axisLabel,
+    },
+    splitLine: { show: false },
+  }));
+  const dz = adapt.dataZoom && adapt.dataZoom.length
+    ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: Array.from({ length: panelCount }, (_, i) => i) })) : adapt.dataZoom;
+  const niceRound = (value, direction) => {
+    if (!value || !Number.isFinite(value)) return value;
+    const magnitude = 10 ** Math.floor(Math.log10(Math.abs(value)));
+    const normalized = value / magnitude;
+    const steps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    const picked = direction === 'floor'
+      ? [...steps].reverse().find(s => s <= normalized) || 1
+      : steps.find(s => s >= normalized) || 10;
+    return picked * magnitude;
+  };
+  const axisExtentFor = key => {
+    const values = rows.map(r => Number(r[key]) || 0).filter(v => Number.isFinite(v));
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    if (!values.length || !Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1 };
+    if (min === max) {
+      const pad = Math.max(1, max * 0.12);
+      return { min: Math.max(0, niceRound(max - pad, 'floor')), max: niceRound(max + pad, 'ceil') };
+    }
+    const span = max - min;
+    const pad = Math.max(span * 0.22, max * 0.015, 1);
+    const lower = Math.max(0, min - pad);
+    const upper = max + pad;
+    return { min: niceRound(lower, 'floor'), max: niceRound(upper, 'ceil') };
+  };
+  c.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      ...CHART_OPTS.tooltip,
+      trigger: 'axis',
+      formatter(params) {
+        const items = Array.isArray(params) ? params : [params];
+        if (!items.length) return '';
+        const lines = [`<div style="margin-bottom:4px;color:#cbd5e1">${items[0].axisValueLabel}</div>`];
+        for (const p of items) {
+          const value = p.seriesName.includes('→')
+            ? (p.value == null ? '—' : (Number(p.value) * 100).toFixed(2) + '%')
+            : (p.value == null ? '—' : fmt(p.value));
+          lines.push(`${p.marker}${p.seriesName}: <b>${value}</b>`);
+        }
+        return lines.join('<br/>');
+      },
+    },
+    legend: { show: false },
+    grid: metricPanels.map(panel => ({ left: 78, right: 18, top: panel.top, height: panel.height, containLabel: false })),
+    xAxis: xAxes,
+    yAxis: metricPanels.map((panel, i) => ({
+      type: 'value',
+      gridIndex: i,
+      name: panel.name,
+      min: axisExtentFor(panel.key).min,
+      max: axisExtentFor(panel.key).max,
+      nameLocation: 'middle',
+      nameGap: 48,
+      nameTextStyle: { color: panel.color, fontSize: 12, fontWeight: 700 },
+      ...CHART_OPTS.axisStyle,
+      axisLabel: { formatter: v => fmt(v), color: '#64748b', fontSize: 11 },
+    })),
+    dataZoom: dz,
+    series: metricPanels.map((panel, i) => ({
+      name: panel.name,
+      type: 'line',
+      xAxisIndex: i,
+      yAxisIndex: i,
+      data: rows.map(r => Number(r[panel.key]) || 0),
+      smooth: true,
+      lineStyle: { color: panel.color, width: 2.4 },
+      itemStyle: { color: panel.color },
+      areaStyle: { color: panel.color + '38' },
+      showSymbol: adapt.showSymbol,
+      symbolSize: adapt.symbolSize,
+    })),
+  });
+  drawExposureConnectors(c, dates, rows);
+  window._analysisExposureConnector = () => drawExposureConnectors(c, dates, rows);
+}
+
+function drawExposureConnectors(chart, dates, rows) {
+  if (!chart || !rows.length) return;
+  const graphics = [];
+  const connectorSpecs = [
+    { fromPanel: 0, toPanel: 1, fromKey: 'reach', toKey: 'clicks', rateLabel: row => fmtPct(pct(row.clicks, row.reach)), color: '#22c55e', id: 'reach-click', offsetX: 0, labelSide: 1 },
+    { fromPanel: 1, toPanel: 2, fromKey: 'clicks', toKey: 'conversions', rateLabel: row => fmtPct(pct(row.conversions, row.clicks)), color: '#f97316', id: 'click-conv', offsetX: 0, labelSide: 1 },
+    { fromPanel: 1, toPanel: 3, fromKey: 'clicks', toKey: 'wishlist_adds', rateLabel: row => fmtPct(pct(row.wishlist_adds, row.clicks)), color: '#e879f9', id: 'click-wishlist', offsetX: 0, labelSide: -1, curve: 'left' },
+  ];
+  for (const spec of connectorSpecs) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const date = dates[i];
+      const fromValue = Number(row[spec.fromKey]) || 0;
+      const toValue = Number(row[spec.toKey]) || 0;
+      if (!date || fromValue <= 0 || toValue <= 0) continue;
+      const p1 = chart.convertToPixel({ xAxisIndex: spec.fromPanel, yAxisIndex: spec.fromPanel }, [date, fromValue]);
+      const p2 = chart.convertToPixel({ xAxisIndex: spec.toPanel, yAxisIndex: spec.toPanel }, [date, toValue]);
+      if (!Array.isArray(p1) || !Array.isArray(p2) || p1.some(Number.isNaN) || p2.some(Number.isNaN)) continue;
+      const x1 = p1[0] + spec.offsetX;
+      const x2 = p2[0] + spec.offsetX;
+      let labelX = (x1 + x2) / 2;
+      let labelY = (p1[1] + p2[1]) / 2;
+      if (spec.curve === 'left') {
+        const bow = 34;
+        const cp1 = { x: x1 - bow, y: p1[1] + 28 };
+        const cp2 = { x: x2 - bow, y: p2[1] - 28 };
+        const t = 0.72;
+        const mt = 1 - t;
+        labelX = (mt ** 3) * x1 + 3 * (mt ** 2) * t * cp1.x + 3 * mt * (t ** 2) * cp2.x + (t ** 3) * x2;
+        labelY = (mt ** 3) * p1[1] + 3 * (mt ** 2) * t * cp1.y + 3 * mt * (t ** 2) * cp2.y + (t ** 3) * p2[1];
+        graphics.push({
+          id: `${spec.id}-line-${i}`,
+          type: 'bezierCurve',
+          silent: true,
+          z: 10,
+          shape: {
+            x1,
+            y1: p1[1],
+            x2,
+            y2: p2[1],
+            cpx1: cp1.x,
+            cpy1: cp1.y,
+            cpx2: cp2.x,
+            cpy2: cp2.y,
+          },
+          style: { stroke: spec.color, fill: null, lineWidth: 1.5, opacity: 0.62, lineDash: [4, 4] },
+        });
+      } else {
+        graphics.push({
+          id: `${spec.id}-line-${i}`,
+          type: 'line',
+          silent: true,
+          z: 10,
+          shape: { x1, y1: p1[1], x2, y2: p2[1] },
+          style: { stroke: spec.color, lineWidth: 1.5, opacity: 0.58, lineDash: [4, 4] },
+        });
+      }
+      graphics.push({
+        id: `${spec.id}-label-${i}`,
+        type: 'text',
+        silent: true,
+        z: 11,
+        left: labelX + (spec.labelSide * 8),
+        top: labelY - 10,
+        style: {
+          text: spec.rateLabel(row),
+          fill: '#f8fafc',
+          fontSize: 11,
+          fontWeight: 700,
+          backgroundColor: 'rgba(15,17,23,0.82)',
+          borderColor: spec.color,
+          borderWidth: 1,
+          borderRadius: 4,
+          padding: [2, 4],
+        },
+      });
+    }
+  }
+  chart.setOption({ graphic: graphics }, { replaceMerge: ['graphic'] });
+}
+
+function exposureSurfaceMatches(row, surface) {
+  if (surface === 'All') return true;
+  const s = String(row?.surface || row?.Surface || '').toLowerCase();
+  if (!s) return false;
+  return surface === 'Search' ? s.includes('search') : s.includes('store');
+}
+
+function exposureSurfaceTotal(row, surface) {
+  if (surface === 'All') return null;
+  const totals = Array.isArray(row?.surface_totals) ? row.surface_totals : [];
+  return totals.find(item => String(item.surface || '').toLowerCase() === surface.toLowerCase()) || null;
+}
+
+function applyExposureSurface(row, surface) {
+  if (surface === 'All') return row;
+  const total = exposureSurfaceTotal(row, surface);
+  if (!total) return null;
+  return {
+    ...row,
+    surface,
+    reach: Number(total.reach) || 0,
+    clicks: Number(total.clicks) || 0,
+    conversions: Number(total.conversions) || 0,
+    wishlist_adds: Number(total.wishlist ?? total.wishlist_adds) || 0,
+  };
+}
+
+function renderExposureWeekTable(rows) {
+  const host = document.getElementById('analysis-week-table');
+  if (!host) return;
+  if (!rows.length) {
+    host.innerHTML = '';
+    return;
+  }
+  const granularity = window._exposureAnalysisGranularity || 'weekly';
+  const periodLabel = granularity === 'monthly'
+    ? '月数据明细（每个点 = 1 月）'
+    : granularity === 'daily'
+      ? '日数据明细（每个点 = 1 天）'
+      : '周数据明细（每个点 = 1 周）';
+  const totals = {
+    reach: sumMetricRows(rows, 'reach'),
+    clicks: sumMetricRows(rows, 'clicks'),
+    conversions: sumMetricRows(rows, 'conversions'),
+    wishlist_adds: sumMetricRows(rows, 'wishlist_adds'),
+  };
+  const bodyRows = rows.map(row => `
+    <tr class="border-t border-slate-800">
+      <td class="py-2 pr-4 text-slate-300 whitespace-nowrap">${escapeHtml(row.label || String(row.date || '').slice(0, 10))}</td>
+      <td class="py-2 pr-4 text-right text-slate-200">${fmt(row.reach)}</td>
+      <td class="py-2 pr-4 text-right text-slate-200">${fmt(row.clicks)}</td>
+      <td class="py-2 pr-4 text-right text-slate-200">${fmt(row.conversions)}</td>
+      <td class="py-2 pr-4 text-right text-slate-200">${fmt(row.wishlist_adds)}</td>
+      <td class="py-2 pr-4 text-right text-slate-200">${fmtPct(pct(row.clicks, row.reach))}</td>
+      <td class="py-2 pr-4 text-right text-slate-200">${fmtPct(pct(row.conversions, row.clicks))}</td>
+      <td class="py-2 text-right text-slate-200">${fmtPct(pct(row.wishlist_adds, row.clicks))}</td>
+    </tr>
+  `).join('');
+  host.innerHTML = `
+    <div class="text-sm font-semibold text-white mb-2">${periodLabel}</div>
+    <table class="w-full text-xs">
+      <thead class="text-slate-500">
+        <tr>
+          <th class="py-2 pr-4 text-left font-medium">日期</th>
+          <th class="py-2 pr-4 text-right font-medium">曝光</th>
+          <th class="py-2 pr-4 text-right font-medium">点击</th>
+          <th class="py-2 pr-4 text-right font-medium">转化</th>
+          <th class="py-2 pr-4 text-right font-medium">新增愿望单</th>
+          <th class="py-2 pr-4 text-right font-medium">曝光→点击率</th>
+          <th class="py-2 pr-4 text-right font-medium">点击→转化率</th>
+          <th class="py-2 text-right font-medium">点击→愿望单率</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${bodyRows}
+        <tr class="border-t border-slate-700 bg-slate-950/40 font-semibold">
+          <td class="py-2 pr-4 text-slate-100 whitespace-nowrap">合计</td>
+          <td class="py-2 pr-4 text-right text-slate-100">${fmt(totals.reach)}</td>
+          <td class="py-2 pr-4 text-right text-slate-100">${fmt(totals.clicks)}</td>
+          <td class="py-2 pr-4 text-right text-slate-100">${fmt(totals.conversions)}</td>
+          <td class="py-2 pr-4 text-right text-slate-100">${fmt(totals.wishlist_adds)}</td>
+          <td class="py-2 pr-4 text-right text-slate-100">${fmtPct(pct(totals.clicks, totals.reach))}</td>
+          <td class="py-2 pr-4 text-right text-slate-100">${fmtPct(pct(totals.conversions, totals.clicks))}</td>
+          <td class="py-2 text-right text-slate-100">${fmtPct(pct(totals.wishlist_adds, totals.clicks))}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+function renderExposureConversionAnalysis() {
+  const host = document.getElementById('data-analysis-exposureConversion');
+  if (!host || host.classList.contains('hidden')) return;
+  const f = allData.funnel;
+  const weeklyRows = window._exposurePreJuneWeeklyRows || [];
+  if (weeklyRows.length) renderExposureAnalysisControls(weeklyRows);
+  else renderExposureAnalysisControls([]);
+  const allRows = weeklyRows.length ? buildExposureAnalysisRows(weeklyRows) : filterByRange(f?.ts_funnel || []);
+  const surface = window.currentExposureSurface || 'All';
+  const granularity = window._exposureAnalysisGranularity || 'weekly';
+  const hasSurfaceTs = surface === 'All' || (granularity !== 'daily' && allRows.length > 0);
+  const rows = hasSurfaceTs ? allRows : allRows;
+  if (!weeklyRows.length && !window._loadingExposurePreJuneWeeklyRows) {
+    loadExposurePreJuneWeeklyRows();
+  }
+  const note = document.getElementById('analysis-surface-note');
+  if (note) {
+    const shouldShow = surface !== 'All' && granularity === 'daily';
+    note.classList.toggle('hidden', !shouldShow);
+    note.textContent = shouldShow
+      ? '当前本地数据只有周级 Search / Store 拆分；日颗粒度暂时展示全部趋势。切到周或月后会按 Search / Store 拆分。'
+      : '';
+  }
+
+  const reach = sumMetricRows(rows, 'reach');
+  const clicks = sumMetricRows(rows, 'clicks');
+  const conversions = sumMetricRows(rows, 'conversions');
+  const wishlist = sumMetricRows(rows, 'wishlist_adds');
+  document.getElementById('analysis-kpi-reach').textContent = fmt(reach);
+  document.getElementById('analysis-kpi-clicks').textContent = fmt(clicks);
+  document.getElementById('analysis-kpi-conversions').textContent = fmt(conversions);
+  document.getElementById('analysis-kpi-wishlist').textContent = fmt(wishlist);
+
+  if (!rows.length) {
+    ['analysis-chart-exposure-combined'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '<div class="text-sm text-slate-500 py-16 text-center">暂无可用 funnel 时间序列</div>';
+    });
+    renderExposureWeekTable([]);
+    return;
+  }
+  const dates = rows.map(r => r.label || shortDate(r.date));
+  renderExposureCombinedChart('analysis-chart-exposure-combined', dates, rows);
+  renderExposureWeekTable(rows);
+}
+
+window._exposurePreJuneWeeklyRows = null;
+window._loadingExposurePreJuneWeeklyRows = false;
+window._exposureAnalysisGranularity = 'weekly';
+window._exposureAnalysisStart = '';
+window._exposureAnalysisEnd = '';
+
+function resetExposureAnalysisCache() {
+  window._exposurePreJuneWeeklyRows = null;
+  window._loadingExposurePreJuneWeeklyRows = false;
+  window._exposureAnalysisStart = '';
+  window._exposureAnalysisEnd = '';
+}
+
+function exposureAddDaysIso(dateStr, days) {
+  const d = new Date(dateStr + 'T12:00:00');
+  d.setDate(d.getDate() + days);
+  return localDateStr(d);
+}
+
+function exposureControlValues(rows, granularity) {
+  if (granularity === 'daily') {
+    return expandExposureDailyRows(rows).map(row => row.date).filter(Boolean).sort();
+  }
+  if (granularity === 'monthly') {
+    return [...new Set(rows.map(row => String(row.date || '').slice(0, 7)).filter(Boolean))].sort();
+  }
+  return rows.map(row => row.date).filter(Boolean).sort();
+}
+
+function exposureApplyPreset(values, preset) {
+  if (!values.length) return { start: '', end: '' };
+  if (preset === 'all') return { start: values[0], end: values[values.length - 1] };
+  const n = Number(preset);
+  const endIdx = values.length - 1;
+  const startIdx = Math.max(0, endIdx - n + 1);
+  return { start: values[startIdx], end: values[endIdx] };
+}
+
+function exposureRangeLabel(value, granularity) {
+  if (!value) return '';
+  if (granularity === 'monthly') return value;
+  if (granularity === 'daily') {
+    const dt = new Date(value + 'T00:00:00');
+    return dt.toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  const start = exposureAddDaysIso(value, -6);
+  const fmt = d => {
+    const dt = new Date(d + 'T00:00:00');
+    return dt.toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
+  };
+  return `${fmt(start)} – ${fmt(value)}`;
+}
+
+function renderExposureGranularityPill(current) {
+  return [
+    { v: 'daily', label: '日' },
+    { v: 'weekly', label: '周' },
+    { v: 'monthly', label: '月' },
+  ].map(o => {
+    const active = o.v === current;
+    const cls = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700';
+    return `<button data-gran="${o.v}" class="analysis-gran-btn px-2 py-1 rounded text-xs font-medium ${cls} transition-all">${o.label}</button>`;
+  }).join('');
+}
+
+function renderExposureAnalysisControls(rows) {
+  const host = document.getElementById('analysis-range-controls');
+  if (!host) return;
+  const granularity = window._exposureAnalysisGranularity || 'weekly';
+  if (!rows.length) {
+    host.innerHTML = '<div class="text-xs text-gray-500">范围: 加载中…</div>';
+    return;
+  }
+  const values = exposureControlValues(rows, granularity);
+  if (!values.length) {
+    host.innerHTML = '<div class="text-xs text-gray-500">当前没有可用 Funnel 数据。</div>';
+    return;
+  }
+  const fallback = exposureApplyPreset(values, granularity === 'monthly' ? 3 : granularity === 'daily' ? 7 : 4);
+  if (!values.includes(window._exposureAnalysisStart)) window._exposureAnalysisStart = fallback.start;
+  if (!values.includes(window._exposureAnalysisEnd)) window._exposureAnalysisEnd = fallback.end;
+  if (window._exposureAnalysisStart > window._exposureAnalysisEnd) {
+    const tmp = window._exposureAnalysisStart;
+    window._exposureAnalysisStart = window._exposureAnalysisEnd;
+    window._exposureAnalysisEnd = tmp;
+  }
+
+  const presets = granularity === 'monthly'
+    ? [{ v: 3, label: '3M' }, { v: 6, label: '6M' }, { v: 12, label: '12M' }, { v: 'all', label: 'All' }]
+    : granularity === 'daily'
+      ? [{ v: 7, label: '7D' }, { v: 14, label: '14D' }, { v: 30, label: '30D' }, { v: 'all', label: 'All' }]
+      : [{ v: 4, label: '4W' }, { v: 12, label: '12W' }, { v: 26, label: '26W' }, { v: 52, label: '52W' }, { v: 'all', label: 'All' }];
+  const presetHtml = presets.map(p => {
+    const r = exposureApplyPreset(values, p.v);
+    const active = window._exposureAnalysisStart === r.start && window._exposureAnalysisEnd === r.end;
+    const cls = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700';
+    return `<button data-preset="${p.v}" class="analysis-range-preset px-2 py-0.5 rounded text-xs font-medium ${cls} transition-all">${p.label}</button>`;
+  }).join('');
+  const optHtml = values.map(v =>
+    `<option value="${v}" ${v === window._exposureAnalysisStart ? 'selected' : ''}>${escapeHtml(exposureRangeLabel(v, granularity))}</option>`
+  ).join('');
+  const endOptHtml = values.map(v =>
+    `<option value="${v}" ${v === window._exposureAnalysisEnd ? 'selected' : ''}>${escapeHtml(exposureRangeLabel(v, granularity))}</option>`
+  ).join('');
+
+  host.innerHTML = `
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <label class="text-gray-500">颗粒度:</label>
+      <div class="flex gap-1">${renderExposureGranularityPill(granularity)}</div>
+      <span class="text-gray-500 ml-2">快速选择:</span>
+      <div class="flex gap-1">${presetHtml}</div>
+      <span class="text-gray-500 ml-2">From</span>
+      <select id="analysis-range-from" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">${optHtml}</select>
+      <span class="text-gray-500">To</span>
+      <select id="analysis-range-to" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">${endOptHtml}</select>
+      <span class="text-gray-500 ml-2">使用当前产品已同步的本地 Funnel 数据。</span>
+    </div>
+  `;
+
+  host.querySelectorAll('.analysis-gran-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      window._exposureAnalysisGranularity = btn.getAttribute('data-gran') || 'weekly';
+      window._exposureAnalysisStart = '';
+      window._exposureAnalysisEnd = '';
+      renderExposureConversionAnalysis();
+    });
+  });
+  host.querySelectorAll('.analysis-range-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const v = btn.getAttribute('data-preset');
+      const r = exposureApplyPreset(values, v === 'all' ? 'all' : Number(v));
+      window._exposureAnalysisStart = r.start;
+      window._exposureAnalysisEnd = r.end;
+      renderExposureConversionAnalysis();
+    });
+  });
+  const fromEl = document.getElementById('analysis-range-from');
+  const toEl = document.getElementById('analysis-range-to');
+  if (fromEl) fromEl.addEventListener('change', () => {
+    let start = fromEl.value;
+    let end = toEl?.value || start;
+    if (start > end) end = start;
+    window._exposureAnalysisStart = start;
+    window._exposureAnalysisEnd = end;
+    renderExposureConversionAnalysis();
+  });
+  if (toEl) toEl.addEventListener('change', () => {
+    let start = fromEl?.value || toEl.value;
+    let end = toEl.value;
+    if (end < start) start = end;
+    window._exposureAnalysisStart = start;
+    window._exposureAnalysisEnd = end;
+    renderExposureConversionAnalysis();
+  });
+}
+
+function buildExposureAnalysisRows(sourceRows) {
+  const granularity = window._exposureAnalysisGranularity || 'weekly';
+  const surface = window.currentExposureSurface || 'All';
+  if (granularity === 'daily') {
+    const dailyRows = expandExposureDailyRows(sourceRows);
+    const start = window._exposureAnalysisStart || dailyRows[0]?.date || '';
+    const end = window._exposureAnalysisEnd || dailyRows[dailyRows.length - 1]?.date || '';
+    return dailyRows.filter(row => row.date >= start && row.date <= end);
+  }
+  const start = window._exposureAnalysisStart || sourceRows[0]?.date || '';
+  const end = window._exposureAnalysisEnd || sourceRows[sourceRows.length - 1]?.date || '';
+  const filtered = sourceRows.filter(row => {
+    if (!row.date) return false;
+    if (granularity === 'monthly') {
+      const month = row.date.slice(0, 7);
+      return month >= start && month <= end;
+    }
+    return row.date >= start && row.date <= end;
+  }).map(row => applyExposureSurface(row, surface)).filter(Boolean);
+  if (granularity !== 'monthly') return filtered;
+  const buckets = new Map();
+  for (const row of filtered) {
+    const key = row.date.slice(0, 7);
+    if (!buckets.has(key)) {
+      buckets.set(key, { date: key + '-01', label: key, reach: 0, clicks: 0, conversions: 0, wishlist_adds: 0 });
+    }
+    const bucket = buckets.get(key);
+    bucket.reach += Number(row.reach) || 0;
+    bucket.clicks += Number(row.clicks) || 0;
+    bucket.conversions += Number(row.conversions) || 0;
+    bucket.wishlist_adds += Number(row.wishlist_adds) || 0;
+  }
+  return [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function expandExposureDailyRows(sourceRows) {
+  const byDate = new Map();
+  for (const week of sourceRows || []) {
+    for (const point of week.ts_funnel || []) {
+      const date = String(point.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) {
+        byDate.set(date, { date, reach: 0, clicks: 0, conversions: 0, wishlist_adds: 0 });
+      }
+      const row = byDate.get(date);
+      row.reach += Number(point.reach) || 0;
+      row.clicks += Number(point.clicks) || 0;
+      row.conversions += Number(point.conversions) || 0;
+      row.wishlist_adds += Number(point.wishlist_adds) || 0;
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+async function loadExposurePreJuneWeeklyRows() {
+  window._loadingExposurePreJuneWeeklyRows = true;
+  try {
+    const res = await fetch(`${API}/panels/${PRODUCT_ID}/funnel?limit=100&attribution=${encodeURIComponent('last-touch surface')}`).then(r => r.json());
+    const rows = (res.data || [])
+      .filter(row => row.period_days === 7)
+      .filter(row => row.reach != null && row.clicks != null && row.conversions != null && row.wishlist_adds != null)
+      .sort((a, b) => String(a.snapshot_date).localeCompare(String(b.snapshot_date)))
+      .map(row => ({
+        date: row.snapshot_date,
+        reach: row.reach,
+        clicks: row.clicks,
+        conversions: row.conversions,
+        wishlist_adds: row.wishlist_adds,
+        surface_totals: row.surface_totals || [],
+        ts_funnel: row.ts_funnel || [],
+      }));
+    window._exposurePreJuneWeeklyRows = rows;
+    renderExposureAnalysisControls(rows);
+    if (currentMode === 'dataAnalysis' && window.currentDataAnalysisBranch === 'exposureConversion') {
+      renderExposureConversionAnalysis();
+    }
+  } catch (err) {
+    console.error('Failed to load pre-June weekly exposure rows:', err);
+    window._exposurePreJuneWeeklyRows = [];
+  } finally {
+    window._loadingExposurePreJuneWeeklyRows = false;
+  }
+}
+
+window._behaviorWeeklyRows = null;
+window._behaviorAddonWeeklyRows = null;
+window._loadingBehaviorRows = false;
+window._behaviorGranularity = 'weekly';
+window._behaviorStart = '';
+window._behaviorEnd = '';
+window._behaviorRetentionTab = 'weekly_7d';
+
+function resetUserBehaviorCache() {
+  window._behaviorWeeklyRows = null;
+  window._behaviorAddonWeeklyRows = null;
+  window._loadingBehaviorRows = false;
+  window._behaviorStart = '';
+  window._behaviorEnd = '';
+}
+
+function onBehaviorProductChange() {
+  const behaviorSelect = document.getElementById('behavior-product-select');
+  const mainSelect = document.getElementById('product-select');
+  const analysisSelect = document.getElementById('analysis-product-select');
+  if (!behaviorSelect) return;
+  if (mainSelect) mainSelect.value = behaviorSelect.value;
+  if (analysisSelect) analysisSelect.value = behaviorSelect.value;
+  onProductChange();
+}
+
+function setBehaviorRetentionTab(tab) {
+  window._behaviorRetentionTab = tab;
+  ['weekly_7d','weekly_30d','monthly_7d','monthly_30d'].forEach(t => {
+    const el = document.getElementById('behavior-ret-tab-' + t);
+    if (el) setNavPillActive(el, t === tab);
+  });
+  renderBehaviorRetentionChart();
+}
+
+function behaviorControlValues(rows, granularity) {
+  if (granularity === 'daily') return buildBehaviorDailyRows(rows).map(row => row.date).sort();
+  if (granularity === 'monthly') return [...new Set(rows.map(row => row.date.slice(0, 7)))].sort();
+  return rows.map(row => row.date).sort();
+}
+
+function behaviorApplyPreset(values, preset) {
+  if (!values.length) return { start: '', end: '' };
+  if (preset === 'all') return { start: values[0], end: values[values.length - 1] };
+  const n = Number(preset);
+  const endIdx = values.length - 1;
+  const startIdx = Math.max(0, endIdx - n + 1);
+  return { start: values[startIdx], end: values[endIdx] };
+}
+
+function behaviorRangeLabel(value, granularity) {
+  if (!value) return '';
+  if (granularity === 'monthly') return value;
+  if (granularity === 'daily') return value;
+  return `${exposureAddDaysIso(value, -6)} – ${value}`;
+}
+
+function renderBehaviorControls(rows) {
+  const host = document.getElementById('behavior-range-controls');
+  if (!host) return;
+  if (!rows.length) {
+    host.innerHTML = '<div class="text-xs text-gray-500">范围: 加载中…</div>';
+    return;
+  }
+  const granularity = window._behaviorGranularity || 'weekly';
+  const values = behaviorControlValues(rows, granularity);
+  if (!values.length) {
+    host.innerHTML = '<div class="text-xs text-gray-500">当前没有可用 User Engagement 时间序列。</div>';
+    return;
+  }
+  const fallback = behaviorApplyPreset(values, granularity === 'monthly' ? 3 : granularity === 'daily' ? 28 : 4);
+  if (!values.includes(window._behaviorStart)) window._behaviorStart = fallback.start;
+  if (!values.includes(window._behaviorEnd)) window._behaviorEnd = fallback.end;
+  if (window._behaviorStart > window._behaviorEnd) {
+    const tmp = window._behaviorStart;
+    window._behaviorStart = window._behaviorEnd;
+    window._behaviorEnd = tmp;
+  }
+  const granHtml = [
+    ['daily', '日'],
+    ['weekly', '周'],
+    ['monthly', '月'],
+  ].map(([v, label]) => {
+    const active = v === granularity;
+    const cls = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700';
+    return `<button data-gran="${v}" class="behavior-gran-btn px-2 py-1 rounded text-xs font-medium ${cls} transition-all">${label}</button>`;
+  }).join('');
+  const presets = granularity === 'monthly'
+    ? [{ v: 3, label: '3M' }, { v: 6, label: '6M' }, { v: 12, label: '12M' }, { v: 'all', label: 'All' }]
+    : granularity === 'daily'
+      ? [{ v: 7, label: '7D' }, { v: 14, label: '14D' }, { v: 28, label: '28D' }, { v: 'all', label: 'All' }]
+      : [{ v: 4, label: '4W' }, { v: 12, label: '12W' }, { v: 26, label: '26W' }, { v: 'all', label: 'All' }];
+  const presetHtml = presets.map(p => {
+    const r = behaviorApplyPreset(values, p.v);
+    const active = window._behaviorStart === r.start && window._behaviorEnd === r.end;
+    const cls = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700';
+    return `<button data-preset="${p.v}" class="behavior-range-preset px-2 py-0.5 rounded text-xs font-medium ${cls} transition-all">${p.label}</button>`;
+  }).join('');
+  const options = values.map(v => `<option value="${v}" ${v === window._behaviorStart ? 'selected' : ''}>${escapeHtml(behaviorRangeLabel(v, granularity))}</option>`).join('');
+  const endOptions = values.map(v => `<option value="${v}" ${v === window._behaviorEnd ? 'selected' : ''}>${escapeHtml(behaviorRangeLabel(v, granularity))}</option>`).join('');
+  host.innerHTML = `
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <label class="text-gray-500">颗粒度:</label>
+      <div class="flex gap-1">${granHtml}</div>
+      <span class="text-gray-500 ml-2">快速选择:</span>
+      <div class="flex gap-1">${presetHtml}</div>
+      <span class="text-gray-500 ml-2">From</span>
+      <select id="behavior-range-from" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">${options}</select>
+      <span class="text-gray-500">To</span>
+      <select id="behavior-range-to" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">${endOptions}</select>
+    </div>
+  `;
+  host.querySelectorAll('.behavior-gran-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      window._behaviorGranularity = btn.getAttribute('data-gran') || 'weekly';
+      window._behaviorStart = '';
+      window._behaviorEnd = '';
+      renderUserBehaviorAnalysis();
+    });
+  });
+  host.querySelectorAll('.behavior-range-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const v = btn.getAttribute('data-preset');
+      const r = behaviorApplyPreset(values, v === 'all' ? 'all' : Number(v));
+      window._behaviorStart = r.start;
+      window._behaviorEnd = r.end;
+      renderUserBehaviorAnalysis();
+    });
+  });
+  const fromEl = document.getElementById('behavior-range-from');
+  const toEl = document.getElementById('behavior-range-to');
+  if (fromEl) fromEl.addEventListener('change', () => {
+    let start = fromEl.value;
+    let end = toEl?.value || start;
+    if (start > end) end = start;
+    window._behaviorStart = start;
+    window._behaviorEnd = end;
+    renderUserBehaviorAnalysis();
+  });
+  if (toEl) toEl.addEventListener('change', () => {
+    let start = fromEl?.value || toEl.value;
+    let end = toEl.value;
+    if (end < start) start = end;
+    window._behaviorStart = start;
+    window._behaviorEnd = end;
+    renderUserBehaviorAnalysis();
+  });
+}
+
+function buildBehaviorDailyRows(rows) {
+  const byDate = new Map();
+  const addonRows = window._behaviorAddonWeeklyRows || [];
+  for (const week of rows || []) {
+    for (const row of week.ts_active_users || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date });
+      byDate.get(date).active_users = Number(row.value) || 0;
+    }
+    for (const row of week.ts_growth || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date });
+      Object.assign(byDate.get(date), {
+        new_users: Number(row.new_users) || 0,
+        retained_7d: Number(row.retained_7d) || 0,
+        retained_30d: Number(row.retained_30d) || 0,
+        resurrected_7d: Number(row.resurrected_7d) || 0,
+        resurrected_30d: Number(row.resurrected_30d) || 0,
+      });
+    }
+    for (const row of week.ts_time_spent || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date });
+      Object.assign(byDate.get(date), {
+        avg_time_per_user_minutes: Number(row.per_user_min) || 0,
+        avg_time_per_session_minutes: Number(row.per_session_min) || 0,
+      });
+    }
+  }
+  for (const week of addonRows) {
+    for (const row of week.ts_first_time_vs_recurring || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date });
+      const entry = byDate.get(date);
+      entry.paid_new_proxy = (Number(entry.paid_new_proxy) || 0) + (Number(row.first_time) || 0);
+      entry.paid_existing_proxy = (Number(entry.paid_existing_proxy) || 0) + (Number(row.recurring) || 0);
+    }
+    for (const row of week.ts_entitlements || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date });
+      const entry = byDate.get(date);
+      entry.paid_behavior_proxy = Math.max(Number(entry.paid_behavior_proxy) || 0, Number(row.value) || 0);
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function buildBehaviorRows(sourceRows) {
+  const granularity = window._behaviorGranularity || 'weekly';
+  const addonByDate = new Map((window._behaviorAddonWeeklyRows || []).map(row => [row.date, row]));
+  let rows;
+  if (granularity === 'daily') {
+    rows = buildBehaviorDailyRows(sourceRows);
+  } else {
+    rows = sourceRows.map(row => ({
+      date: row.date,
+      active_users: row.active_users,
+      new_users: row.new_users,
+      retained_7d: row.retained_7d,
+      retained_30d: row.retained_30d,
+      resurrected_7d: row.resurrected_7d,
+      resurrected_30d: row.resurrected_30d,
+      avg_time_per_user_minutes: row.avg_time_per_user_minutes,
+      avg_time_per_session_minutes: row.avg_time_per_session_minutes,
+      paid_new_proxy: addonByDate.get(row.date)?.first_time_entitlements || 0,
+      paid_existing_proxy: Math.max(0, (addonByDate.get(row.date)?.total_entitlements || 0) - (addonByDate.get(row.date)?.first_time_entitlements || 0)),
+      paid_behavior_proxy: addonByDate.get(row.date)?.total_entitlements || 0,
+    }));
+  }
+  const start = window._behaviorStart || rows[0]?.date || '';
+  const end = window._behaviorEnd || rows[rows.length - 1]?.date || '';
+  rows = rows.filter(row => {
+    if (!row.date) return false;
+    if (granularity === 'monthly') {
+      const month = row.date.slice(0, 7);
+      return month >= start && month <= end;
+    }
+    return row.date >= start && row.date <= end;
+  });
+  if (granularity !== 'monthly') return rows;
+  const buckets = new Map();
+  for (const row of rows) {
+    const key = row.date.slice(0, 7);
+    if (!buckets.has(key)) {
+      buckets.set(key, {
+        date: key + '-01',
+        label: key,
+        active_users: 0,
+        new_users: 0,
+        retained_7d: 0,
+        retained_30d: 0,
+        resurrected_7d: 0,
+        resurrected_30d: 0,
+        avg_time_per_user_minutes: 0,
+        avg_time_per_session_minutes: 0,
+        _timeCount: 0,
+        _activeCount: 0,
+        paid_new_proxy: 0,
+        paid_existing_proxy: 0,
+        paid_behavior_proxy: 0,
+      });
+    }
+    const b = buckets.get(key);
+    if (row.active_users != null) {
+      b.active_users += Number(row.active_users) || 0;
+      b._activeCount += 1;
+    }
+    b.new_users += Number(row.new_users) || 0;
+    b.retained_7d += Number(row.retained_7d) || 0;
+    b.retained_30d += Number(row.retained_30d) || 0;
+    b.resurrected_7d += Number(row.resurrected_7d) || 0;
+    b.resurrected_30d += Number(row.resurrected_30d) || 0;
+    b.paid_new_proxy += Number(row.paid_new_proxy) || 0;
+    b.paid_existing_proxy += Number(row.paid_existing_proxy) || 0;
+    b.paid_behavior_proxy += Number(row.paid_behavior_proxy) || 0;
+    if (row.avg_time_per_user_minutes || row.avg_time_per_session_minutes) {
+      b.avg_time_per_user_minutes += Number(row.avg_time_per_user_minutes) || 0;
+      b.avg_time_per_session_minutes += Number(row.avg_time_per_session_minutes) || 0;
+      b._timeCount += 1;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date)).map(row => ({
+    ...row,
+    active_users: row._activeCount ? row.active_users / row._activeCount : 0,
+    avg_time_per_user_minutes: row._timeCount ? row.avg_time_per_user_minutes / row._timeCount : 0,
+    avg_time_per_session_minutes: row._timeCount ? row.avg_time_per_session_minutes / row._timeCount : 0,
+  }));
+}
+
+function avgMetric(rows, key) {
+  const vals = rows.map(r => Number(r[key]) || 0).filter(v => v > 0);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+}
+
+function enrichBehaviorCompositionRows(rows) {
+  return rows.map(row => {
+    const active = Number(row.active_users) || 0;
+    const rawNewUsers = Number(row.new_users) || 0;
+    const rawRetained = Number(row.retained_7d) || Number(row.retained_30d) || 0;
+    const rawReturned = Number(row.resurrected_7d) || Number(row.resurrected_30d) || 0;
+    const rawPartsTotal = rawNewUsers + rawRetained + rawReturned;
+    // Meta's growth buckets are useful signals, but they are not guaranteed to
+    // be mutually exclusive. For a stacked composition chart, normalize them
+    // so the visual subtotal never exceeds active users.
+    const compositionScale = active > 0 && rawPartsTotal > active ? active / rawPartsTotal : 1;
+    const newUsers = rawNewUsers * compositionScale;
+    const retained = rawRetained * compositionScale;
+    const returned = rawReturned * compositionScale;
+    const existing = retained + returned;
+    const paidNew = Math.min(newUsers, Number(row.paid_new_proxy) || 0);
+    const paidExisting = Math.min(existing, Number(row.paid_existing_proxy) || Math.max(0, (Number(row.paid_behavior_proxy) || 0) - paidNew));
+    const paidRetained = existing > 0 ? paidExisting * retained / existing : 0;
+    const paidReturned = existing > 0 ? paidExisting * returned / existing : 0;
+    return {
+      ...row,
+      active_users: active,
+      raw_new_users: rawNewUsers,
+      raw_retained_users: rawRetained,
+      raw_returned_users: rawReturned,
+      composition_scale: compositionScale,
+      new_users: newUsers,
+      retained_users: retained,
+      returned_users: returned,
+      paid_new_users: paidNew,
+      nonpaid_new_users: Math.max(0, newUsers - paidNew),
+      paid_retained_users: paidRetained,
+      nonpaid_retained_users: Math.max(0, retained - paidRetained),
+      paid_returned_users: paidReturned,
+      nonpaid_returned_users: Math.max(0, returned - paidReturned),
+      paid_active_proxy: paidNew + paidExisting,
+      active_paid_rate: pct(paidNew + paidExisting, active),
+      new_paid_rate: pct(paidNew, newUsers),
+      existing_paid_rate: pct(paidExisting, existing),
+    };
+  });
+}
+
+function renderUserBehaviorCompositionChart(rows) {
+  const chart = baseChart('behavior-chart-active-composition');
+  if (!chart) return;
+  const labels = rows.map(r => r.label || shortDate(r.date));
+  const adapt = adaptiveChart(labels.length);
+  const xa = buildDateXAxes(labels, adapt.axisLabel);
+  const dz = adapt.dataZoom && adapt.dataZoom.length
+    ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      ...CHART_OPTS.tooltip,
+      trigger: 'axis',
+      formatter(params) {
+        const idx = params?.[0]?.dataIndex ?? 0;
+        const row = rows[idx] || {};
+        return [
+          `<b>${escapeHtml(labels[idx] || '')}</b>`,
+          `Active users: <b>${fmt(row.active_users)}</b>`,
+          `New users: <b>${fmt(row.new_users)}</b>`,
+          `Retained users 7d: <b>${fmt(row.retained_7d)}</b>`,
+          `Paid users proxy: <b>${fmt(row.paid_active_proxy)}</b>`,
+        ].join('<br/>');
+      },
+    },
+    legend: { type: 'scroll', bottom: 0, left: 8, right: 8, textStyle: { color: '#94a3b8', fontSize: 11 } },
+    grid: { left: 54, right: 12, top: 36, bottom: adapt.gridBottom + xa.extraGridBottom + 48 },
+    xAxis: xa.xAxis,
+    yAxis: { type: 'value', name: 'Users', ...CHART_OPTS.axisStyle, axisLabel: { color: '#64748b', formatter: v => fmt(v) } },
+    dataZoom: dz,
+    series: [
+      {
+        name: 'Active users',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        showSymbol: true,
+        symbolSize: 7,
+        data: rows.map(r => Math.round(Number(r.active_users) || 0)),
+        lineStyle: { color: '#38bdf8', width: 3 },
+        itemStyle: { color: '#38bdf8' },
+        areaStyle: { color: '#38bdf822' },
+      },
+      {
+        name: 'New users',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        showSymbol: true,
+        symbolSize: 7,
+        data: rows.map(r => Math.round(Number(r.new_users) || 0)),
+        lineStyle: { color: '#22c55e', width: 2.6 },
+        itemStyle: { color: '#22c55e' },
+      },
+      {
+        name: 'Retained users 7d',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        showSymbol: true,
+        symbolSize: 7,
+        data: rows.map(r => Math.round(Number(r.retained_7d) || 0)),
+        lineStyle: { color: '#a78bfa', width: 2.6 },
+        itemStyle: { color: '#a78bfa' },
+      },
+      {
+        name: 'Paid users proxy',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        showSymbol: true,
+        symbolSize: 7,
+        data: rows.map(r => Math.round(Number(r.paid_active_proxy) || 0)),
+        lineStyle: { color: '#f59e0b', width: 2.6 },
+        itemStyle: { color: '#f59e0b' },
+      },
+    ],
+  });
+}
+
+function renderBehaviorCompositionTable(rows) {
+  const host = document.getElementById('behavior-composition-table');
+  if (!host) return;
+  host.innerHTML = `
+    <table class="w-full text-xs">
+      <thead>
+        <tr class="text-left text-slate-500 border-b border-slate-800">
+          <th class="py-2 pr-3 font-medium">日期</th>
+          <th class="py-2 pr-3 text-right font-medium">Active users</th>
+          <th class="py-2 pr-3 text-right font-medium">New users</th>
+          <th class="py-2 pr-3 text-right font-medium">Retained users 7d</th>
+          <th class="py-2 text-right font-medium">Paid users proxy</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(row => `
+          <tr class="border-b border-slate-900/80 text-slate-300">
+            <td class="py-2 pr-3">${escapeHtml(row.label || row.date)}</td>
+            <td class="py-2 pr-3 text-right text-white font-semibold">${fmt(row.active_users)}</td>
+            <td class="py-2 pr-3 text-right text-green-300 font-semibold">${fmt(row.new_users)}</td>
+            <td class="py-2 pr-3 text-right text-purple-300 font-semibold">${fmt(row.retained_7d)}</td>
+            <td class="py-2 text-right text-amber-300 font-semibold">${fmt(row.paid_active_proxy)}</td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderUserBehaviorAnalysis() {
+  const host = document.getElementById('data-analysis-userBehavior');
+  if (!host || host.classList.contains('hidden')) return;
+  const weeklyRows = window._behaviorWeeklyRows || [];
+  syncBehaviorProductSelect();
+  renderBehaviorControls(weeklyRows);
+  if (!weeklyRows.length && !window._loadingBehaviorRows) loadBehaviorWeeklyRows();
+  const rows = weeklyRows.length ? buildBehaviorRows(weeklyRows) : [];
+
+  const active = sumMetricRows(rows, 'active_users');
+  const newUsers = sumMetricRows(rows, 'new_users');
+  const retained7d = sumMetricRows(rows, 'retained_7d');
+  const compositionRows = enrichBehaviorCompositionRows(rows);
+  const paidProxy = sumMetricRows(compositionRows, 'paid_active_proxy');
+  document.getElementById('behavior-kpi-active').textContent = fmt(active);
+  document.getElementById('behavior-kpi-new').textContent = fmt(newUsers);
+  document.getElementById('behavior-kpi-retained-7d').textContent = fmt(retained7d);
+  document.getElementById('behavior-kpi-paid').textContent = fmt(paidProxy);
+
+  if (!rows.length) {
+    ['behavior-chart-active-composition'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '<div class="text-sm text-slate-500 py-16 text-center">暂无可用用户行为数据</div>';
+    });
+    return;
+  }
+
+  renderUserBehaviorCompositionChart(compositionRows);
+  renderBehaviorCompositionTable(compositionRows);
+}
+
+window._revenueLineRows = null;
+window._loadingRevenueLineRows = false;
+window._revenueLineGranularity = 'weekly';
+window._revenueLineStart = '';
+window._revenueLineEnd = '';
+
+function resetRevenueLineCache() {
+  window._revenueLineRows = null;
+  window._loadingRevenueLineRows = false;
+  window._revenueLineStart = '';
+  window._revenueLineEnd = '';
+}
+
+function onRevenueLineProductChange() {
+  const revenueSelect = document.getElementById('revenue-line-product-select');
+  const mainSelect = document.getElementById('product-select');
+  const analysisSelect = document.getElementById('analysis-product-select');
+  const behaviorSelect = document.getElementById('behavior-product-select');
+  if (!revenueSelect) return;
+  if (mainSelect) mainSelect.value = revenueSelect.value;
+  if (analysisSelect) analysisSelect.value = revenueSelect.value;
+  if (behaviorSelect) behaviorSelect.value = revenueSelect.value;
+  onProductChange();
+}
+
+function syncRevenueLineProductSelect() {
+  const select = document.getElementById('revenue-line-product-select');
+  if (!select || !window.allProducts?.length) return;
+  if (!select.options.length) {
+    for (const p of window.allProducts) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      select.appendChild(opt);
+    }
+  }
+  select.value = PRODUCT_ID;
+}
+
+function revenueLineControlValues(rows, granularity) {
+  if (granularity === 'daily') return buildRevenueLineDailyRows(rows).map(row => row.date).sort();
+  if (granularity === 'monthly') return [...new Set(rows.map(row => row.date.slice(0, 7)))].sort();
+  return rows.map(row => row.date).sort();
+}
+
+function revenueLineApplyPreset(values, preset) {
+  if (!values.length) return { start: '', end: '' };
+  if (preset === 'all') return { start: values[0], end: values[values.length - 1] };
+  const n = Number(preset);
+  const endIdx = values.length - 1;
+  const startIdx = Math.max(0, endIdx - n + 1);
+  return { start: values[startIdx], end: values[endIdx] };
+}
+
+function revenueLineRangeLabel(value, granularity) {
+  if (!value) return '';
+  if (granularity === 'monthly') return value;
+  if (granularity === 'daily') return value;
+  return `${exposureAddDaysIso(value, -6)} – ${value}`;
+}
+
+function renderRevenueLineControls(rows) {
+  const host = document.getElementById('revenue-line-range-controls');
+  if (!host) return;
+  if (!rows.length) {
+    host.innerHTML = '<div class="text-xs text-gray-500">范围: 加载中…</div>';
+    return;
+  }
+  const granularity = window._revenueLineGranularity || 'weekly';
+  const values = revenueLineControlValues(rows, granularity);
+  if (!values.length) {
+    host.innerHTML = '<div class="text-xs text-gray-500">当前没有可用收入数据。</div>';
+    return;
+  }
+  const fallback = revenueLineApplyPreset(values, granularity === 'monthly' ? 6 : granularity === 'daily' ? 30 : 12);
+  if (!values.includes(window._revenueLineStart)) window._revenueLineStart = fallback.start;
+  if (!values.includes(window._revenueLineEnd)) window._revenueLineEnd = fallback.end;
+  if (window._revenueLineStart > window._revenueLineEnd) {
+    const tmp = window._revenueLineStart;
+    window._revenueLineStart = window._revenueLineEnd;
+    window._revenueLineEnd = tmp;
+  }
+  const granHtml = [
+    ['daily', '日'],
+    ['weekly', '周'],
+    ['monthly', '月'],
+  ].map(([v, label]) => {
+    const active = v === granularity;
+    const cls = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700';
+    return `<button data-gran="${v}" class="revenue-line-gran-btn px-2 py-1 rounded text-xs font-medium ${cls} transition-all">${label}</button>`;
+  }).join('');
+  const presets = granularity === 'monthly'
+    ? [{ v: 3, label: '3M' }, { v: 6, label: '6M' }, { v: 12, label: '12M' }, { v: 'all', label: 'All' }]
+    : granularity === 'daily'
+      ? [{ v: 7, label: '7D' }, { v: 30, label: '30D' }, { v: 90, label: '90D' }, { v: 'all', label: 'All' }]
+      : [{ v: 4, label: '4W' }, { v: 12, label: '12W' }, { v: 26, label: '26W' }, { v: 52, label: '52W' }, { v: 'all', label: 'All' }];
+  const presetHtml = presets.map(p => {
+    const r = revenueLineApplyPreset(values, p.v);
+    const active = window._revenueLineStart === r.start && window._revenueLineEnd === r.end;
+    const cls = active ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700';
+    return `<button data-preset="${p.v}" class="revenue-line-range-preset px-2 py-0.5 rounded text-xs font-medium ${cls} transition-all">${p.label}</button>`;
+  }).join('');
+  const options = values.map(v => `<option value="${v}" ${v === window._revenueLineStart ? 'selected' : ''}>${escapeHtml(revenueLineRangeLabel(v, granularity))}</option>`).join('');
+  const endOptions = values.map(v => `<option value="${v}" ${v === window._revenueLineEnd ? 'selected' : ''}>${escapeHtml(revenueLineRangeLabel(v, granularity))}</option>`).join('');
+  host.innerHTML = `
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <label class="text-gray-500">颗粒度:</label>
+      <div class="flex gap-1">${granHtml}</div>
+      <span class="text-gray-500 ml-2">快速选择:</span>
+      <div class="flex gap-1">${presetHtml}</div>
+      <span class="text-gray-500 ml-2">From</span>
+      <select id="revenue-line-range-from" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">${options}</select>
+      <span class="text-gray-500">To</span>
+      <select id="revenue-line-range-to" class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1">${endOptions}</select>
+    </div>
+  `;
+  host.querySelectorAll('.revenue-line-gran-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      window._revenueLineGranularity = btn.getAttribute('data-gran') || 'weekly';
+      window._revenueLineStart = '';
+      window._revenueLineEnd = '';
+      renderRevenueLineAnalysis();
+    });
+  });
+  host.querySelectorAll('.revenue-line-range-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const v = btn.getAttribute('data-preset');
+      const r = revenueLineApplyPreset(values, v === 'all' ? 'all' : Number(v));
+      window._revenueLineStart = r.start;
+      window._revenueLineEnd = r.end;
+      renderRevenueLineAnalysis();
+    });
+  });
+  const fromEl = document.getElementById('revenue-line-range-from');
+  const toEl = document.getElementById('revenue-line-range-to');
+  if (fromEl) fromEl.addEventListener('change', () => {
+    let start = fromEl.value;
+    let end = toEl?.value || start;
+    if (start > end) end = start;
+    window._revenueLineStart = start;
+    window._revenueLineEnd = end;
+    renderRevenueLineAnalysis();
+  });
+  if (toEl) toEl.addEventListener('change', () => {
+    let start = fromEl?.value || toEl.value;
+    let end = toEl.value;
+    if (end < start) start = end;
+    window._revenueLineStart = start;
+    window._revenueLineEnd = end;
+    renderRevenueLineAnalysis();
+  });
+}
+
+function buildRevenueLineDailyRows(sourceRows) {
+  const byDate = new Map();
+  for (const week of sourceRows || []) {
+    for (const row of week.ts_total_revenue || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date || row.type === 'refunds') continue;
+      if (!byDate.has(date)) byDate.set(date, { date, app_sales_revenue: 0, addon_revenue: 0 });
+      const entry = byDate.get(date);
+      const value = Math.abs(Number(row.revenue) || 0);
+      if (row.component === 'addon') entry.addon_revenue += value;
+      else entry.app_sales_revenue += value;
+    }
+    for (const row of week.ts_app_sales_revenue || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date, app_sales_revenue: 0, addon_revenue: 0 });
+      byDate.get(date).app_sales_revenue = Math.max(byDate.get(date).app_sales_revenue || 0, Number(row.value) || 0);
+    }
+    for (const row of week.ts_addon_revenue || []) {
+      const date = String(row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate.has(date)) byDate.set(date, { date, app_sales_revenue: 0, addon_revenue: 0 });
+      byDate.get(date).addon_revenue = Math.max(byDate.get(date).addon_revenue || 0, Number(row.revenue) || Number(row.value) || 0);
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function buildRevenueLineRows(sourceRows) {
+  const granularity = window._revenueLineGranularity || 'weekly';
+  let rows = granularity === 'daily'
+    ? buildRevenueLineDailyRows(sourceRows)
+    : sourceRows.map(row => ({
+        date: row.date,
+        app_sales_revenue: Number(row.app_sales_revenue) || 0,
+        addon_revenue: Number(row.addon_revenue) || 0,
+      }));
+  const start = window._revenueLineStart || rows[0]?.date || '';
+  const end = window._revenueLineEnd || rows[rows.length - 1]?.date || '';
+  rows = rows.filter(row => {
+    if (!row.date) return false;
+    if (granularity === 'monthly') {
+      const month = row.date.slice(0, 7);
+      return month >= start && month <= end;
+    }
+    return row.date >= start && row.date <= end;
+  });
+  if (granularity !== 'monthly') return rows;
+  const buckets = new Map();
+  for (const row of rows) {
+    const key = row.date.slice(0, 7);
+    if (!buckets.has(key)) buckets.set(key, { date: key + '-01', label: key, app_sales_revenue: 0, addon_revenue: 0 });
+    const bucket = buckets.get(key);
+    bucket.app_sales_revenue += Number(row.app_sales_revenue) || 0;
+    bucket.addon_revenue += Number(row.addon_revenue) || 0;
+  }
+  return [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function renderRevenueLineChart(rows) {
+  const chart = baseChart('revenue-line-chart');
+  if (!chart) return;
+  const labels = rows.map(r => r.label || shortDate(r.date));
+  const adapt = adaptiveChart(labels.length);
+  const xa = buildDateXAxes(labels, adapt.axisLabel);
+  const dz = adapt.dataZoom && adapt.dataZoom.length
+    ? adapt.dataZoom.map(z => ({ ...z, xAxisIndex: xa.dataZoomXIndex })) : adapt.dataZoom;
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      ...CHART_OPTS.tooltip,
+      trigger: 'axis',
+      formatter(params) {
+        const idx = params?.[0]?.dataIndex ?? 0;
+        const row = rows[idx] || {};
+        const app = Number(row.app_sales_revenue) || 0;
+        const addon = Number(row.addon_revenue) || 0;
+        return [
+          `<b>${escapeHtml(labels[idx] || '')}</b>`,
+          `本体收入: <b>${fmtUSD(app)}</b>`,
+          `Add-on 收入: <b>${fmtUSD(addon)}</b>`,
+          `合计: <b>${fmtUSD(app + addon)}</b>`,
+        ].join('<br/>');
+      },
+    },
+    legend: { bottom: 0, left: 8, right: 8, textStyle: { color: '#94a3b8', fontSize: 11 } },
+    grid: { left: 64, right: 16, top: 32, bottom: adapt.gridBottom + xa.extraGridBottom + 42 },
+    xAxis: xa.xAxis,
+    yAxis: { type: 'value', name: 'USD', ...CHART_OPTS.axisStyle, axisLabel: { color: '#64748b', formatter: v => fmtUSDShort(v) } },
+    dataZoom: dz,
+    series: [
+      {
+        name: '本体收入',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        showSymbol: adapt.showSymbol,
+        symbolSize: adapt.symbolSize,
+        data: rows.map(r => +(Number(r.app_sales_revenue) || 0).toFixed(2)),
+        lineStyle: { color: '#38bdf8', width: 3 },
+        itemStyle: { color: '#38bdf8' },
+        areaStyle: { color: '#38bdf81a' },
+      },
+      {
+        name: 'Add-on 收入',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        showSymbol: adapt.showSymbol,
+        symbolSize: adapt.symbolSize,
+        data: rows.map(r => +(Number(r.addon_revenue) || 0).toFixed(2)),
+        lineStyle: { color: '#22c55e', width: 3 },
+        itemStyle: { color: '#22c55e' },
+        areaStyle: { color: '#22c55e1a' },
+      },
+    ],
+  });
+}
+
+function renderRevenueLineTable(rows) {
+  const host = document.getElementById('revenue-line-table');
+  if (!host) return;
+  host.innerHTML = `
+    <table class="w-full text-xs">
+      <thead>
+        <tr class="text-left text-slate-500 border-b border-slate-800">
+          <th class="py-2 pr-3 font-medium">日期</th>
+          <th class="py-2 pr-3 text-right font-medium">本体收入</th>
+          <th class="py-2 pr-3 text-right font-medium">Add-on 收入</th>
+          <th class="py-2 text-right font-medium">合计</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(row => {
+          const app = Number(row.app_sales_revenue) || 0;
+          const addon = Number(row.addon_revenue) || 0;
+          return `
+            <tr class="border-b border-slate-900/80 text-slate-300">
+              <td class="py-2 pr-3">${escapeHtml(row.label || row.date)}</td>
+              <td class="py-2 pr-3 text-right text-sky-300 font-semibold">${fmtUSD(app)}</td>
+              <td class="py-2 pr-3 text-right text-green-300 font-semibold">${fmtUSD(addon)}</td>
+              <td class="py-2 text-right text-white font-semibold">${fmtUSD(app + addon)}</td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderRevenueLineShell(host) {
+  host.innerHTML = `
+    <div class="flex flex-col gap-4">
+      <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold text-white">收入线</h2>
+          <p class="text-sm text-slate-400 mt-1">区分每个产品的本体收入和 Add-on 收入。</p>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <label for="revenue-line-product-select" class="text-xs text-slate-500">产品:</label>
+            <select id="revenue-line-product-select" onchange="onRevenueLineProductChange()"
+              class="bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded px-2 py-1 w-72 focus:outline-none focus:border-blue-500"></select>
+          </div>
+        </div>
+      </div>
+      <div id="revenue-line-range-controls" class="bg-gray-900/40 border border-gray-800 rounded-lg p-3"></div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="stat-card p-4">
+          <div class="text-xs text-slate-400 mb-1">App sales revenue</div>
+          <div class="text-3xl font-bold text-sky-300" id="revenue-line-kpi-app">—</div>
+          <div class="text-xs font-semibold text-slate-500 mt-2">本体收入</div>
+        </div>
+        <div class="stat-card p-4">
+          <div class="text-xs text-slate-400 mb-1">Add-on revenue</div>
+          <div class="text-3xl font-bold text-green-300" id="revenue-line-kpi-addon">—</div>
+          <div class="text-xs font-semibold text-slate-500 mt-2">Add-on 收入</div>
+        </div>
+        <div class="stat-card p-4">
+          <div class="text-xs text-slate-400 mb-1">Total</div>
+          <div class="text-3xl font-bold text-white" id="revenue-line-kpi-total">—</div>
+          <div class="text-xs font-semibold text-slate-500 mt-2">本体 + Add-on</div>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div class="card p-4">
+          <div class="mb-3">
+            <div class="text-base font-bold text-white">本体收入 / Add-on 收入趋势</div>
+            <div class="text-xs text-slate-500 mt-1">同一日期轴，对比本体购买收入和 Add-on 收入。</div>
+          </div>
+          <div class="chart-lg" style="height: 420px;" id="revenue-line-chart"></div>
+        </div>
+        <div class="card p-4">
+          <div class="mb-3">
+            <div class="text-base font-bold text-white">具体数据</div>
+            <div class="text-xs text-slate-500 mt-1">收入来自 Revenue 面板的 app_sales_revenue 与 addon_revenue。</div>
+          </div>
+          <div class="max-h-[420px] overflow-auto" id="revenue-line-table"></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderRevenueLineAnalysis() {
+  const host = document.getElementById('data-analysis-revenue');
+  if (!host || host.classList.contains('hidden')) return;
+  if (!host.dataset.rendered) {
+    renderRevenueLineShell(host);
+    host.dataset.rendered = '1';
+  }
+  syncRevenueLineProductSelect();
+  const sourceRows = window._revenueLineRows || [];
+  renderRevenueLineControls(sourceRows);
+  if (!sourceRows.length && !window._loadingRevenueLineRows) loadRevenueLineRows();
+  const rows = sourceRows.length ? buildRevenueLineRows(sourceRows) : [];
+  const appTotal = sumMetricRows(rows, 'app_sales_revenue');
+  const addonTotal = sumMetricRows(rows, 'addon_revenue');
+  const appEl = document.getElementById('revenue-line-kpi-app');
+  const addonEl = document.getElementById('revenue-line-kpi-addon');
+  const totalEl = document.getElementById('revenue-line-kpi-total');
+  if (appEl) appEl.textContent = fmtUSD(appTotal);
+  if (addonEl) addonEl.textContent = fmtUSD(addonTotal);
+  if (totalEl) totalEl.textContent = fmtUSD(appTotal + addonTotal);
+  if (!rows.length) {
+    const chartEl = document.getElementById('revenue-line-chart');
+    const tableEl = document.getElementById('revenue-line-table');
+    if (chartEl) chartEl.innerHTML = '<div class="text-sm text-slate-500 py-16 text-center">暂无可用收入数据</div>';
+    if (tableEl) tableEl.innerHTML = '';
+    return;
+  }
+  renderRevenueLineChart(rows);
+  renderRevenueLineTable(rows);
+}
+
+async function loadRevenueLineRows() {
+  window._loadingRevenueLineRows = true;
+  try {
+    const res = await fetch(`${API}/panels/${PRODUCT_ID}/revenue?limit=100`).then(r => r.json());
+    const rows = (res.data || [])
+      .filter(row => row.period_days === 7)
+      .sort((a, b) => String(a.snapshot_date).localeCompare(String(b.snapshot_date)))
+      .map(row => ({
+        date: row.snapshot_date,
+        app_sales_revenue: row.app_sales_revenue,
+        addon_revenue: row.addon_revenue,
+        ts_total_revenue: row.ts_total_revenue || [],
+        ts_app_sales_revenue: row.ts_app_sales_revenue || [],
+        ts_addon_revenue: row.ts_addon_revenue || [],
+      }));
+    window._revenueLineRows = rows;
+    if (currentMode === 'dataAnalysis' && window.currentDataAnalysisBranch === 'revenue') {
+      renderRevenueLineAnalysis();
+    }
+  } catch (err) {
+    console.error('Failed to load revenue line rows:', err);
+    window._revenueLineRows = [];
+  } finally {
+    window._loadingRevenueLineRows = false;
+  }
+}
+
+function syncBehaviorProductSelect() {
+  const behaviorSelect = document.getElementById('behavior-product-select');
+  if (!behaviorSelect || !window.allProducts?.length) return;
+  if (!behaviorSelect.options.length) {
+    for (const p of window.allProducts) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      behaviorSelect.appendChild(opt);
+    }
+  }
+  behaviorSelect.value = PRODUCT_ID;
+}
+
+function renderBehaviorRetentionChart() {
+  const weeklyRows = window._behaviorWeeklyRows || [];
+  const latest = weeklyRows[weeklyRows.length - 1];
+  const tab = window._behaviorRetentionTab || 'weekly_7d';
+  ['weekly_7d','weekly_30d','monthly_7d','monthly_30d'].forEach(t => {
+    const el = document.getElementById('behavior-ret-tab-' + t);
+    if (el) setNavPillActive(el, t === tab);
+  });
+  if (!latest) return;
+  const data = latest['retention_' + tab];
+  const chart = baseChart('behavior-chart-retention');
+  const summary = document.getElementById('behavior-retention-summary');
+  if (!data?.cohorts?.length || !chart) {
+    if (summary) summary.innerHTML = '';
+    const el = document.getElementById('behavior-chart-retention');
+    if (el) el.innerHTML = '<div class="text-sm text-slate-500 py-16 text-center">暂无 retention cohort 数据</div>';
+    return;
+  }
+  const cohortMap = new Map();
+  for (const c of data.cohorts) {
+    if (!cohortMap.has(c.cohort_date)) {
+      cohortMap.set(c.cohort_date, { cohort_date: c.cohort_date, new_users: c.new_users, windows: {} });
+    }
+    const entry = cohortMap.get(c.cohort_date);
+    for (const w of c.windows || []) entry.windows[w.window] = w.retention_pct;
+  }
+  const cohorts = [...cohortMap.values()].slice(0, 12);
+  const maxWin = Math.max(...cohorts.map(c => Math.max(0, ...Object.keys(c.windows).map(Number))));
+  const xCats = Array.from({ length: maxWin }, (_, i) => `W${i + 1}`);
+  const yCats = cohorts.map(c => c.cohort_date);
+  const heatData = [];
+  cohorts.forEach((c, y) => {
+    for (let x = 0; x < maxWin; x++) {
+      const pct = c.windows[x + 1];
+      if (pct != null) heatData.push([x, y, +(pct * 100).toFixed(1)]);
+    }
+  });
+  const firstWindow = cohorts.map(c => c.windows[1]).filter(v => v != null);
+  const secondWindow = cohorts.map(c => c.windows[2]).filter(v => v != null);
+  const avgPct = vals => vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+  if (summary) {
+    summary.innerHTML = [
+      ['首窗口平均留存', fmtPct(avgPct(firstWindow)), 'text-green-300'],
+      ['第二窗口平均留存', fmtPct(avgPct(secondWindow)), 'text-yellow-300'],
+      ['最新 cohort 新用户', fmt(cohorts[0]?.new_users || 0), 'text-blue-300'],
+    ].map(([label, value, color]) => `
+      <div class="bg-slate-950/50 border border-slate-800 rounded-lg p-3">
+        <div class="text-xs text-slate-500">${label}</div>
+        <div class="text-xl font-bold ${color} mt-1">${value}</div>
+      </div>
+    `).join('');
+  }
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      backgroundColor: '#1e2235',
+      borderColor: '#2a2d3e',
+      textStyle: { color: '#e2e8f0' },
+      formatter: p => `${escapeHtml(yCats[p.value[1]])}<br/>${escapeHtml(xCats[p.value[0]])}: <b>${p.value[2]}%</b>`,
+    },
+    grid: { left: 150, right: 30, top: 24, bottom: 36 },
+    xAxis: { type: 'category', data: xCats, splitArea: { show: true }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+    yAxis: { type: 'category', data: yCats, inverse: true, splitArea: { show: true }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
+    visualMap: {
+      min: 0,
+      max: Math.max(40, ...heatData.map(d => d[2])),
+      show: false,
+      inRange: { color: ['#1e293b', '#fef9c3', '#86efac', '#22c55e'] },
+    },
+    series: [{
+      type: 'heatmap',
+      data: heatData,
+      label: { show: true, color: '#0f172a', formatter: p => `${p.value[2]}%`, fontSize: 10, fontWeight: 700 },
+      itemStyle: { borderColor: '#111827', borderWidth: 1 },
+      emphasis: { itemStyle: { borderColor: '#f8fafc', borderWidth: 1 } },
+    }],
+  });
+}
+
+async function loadBehaviorWeeklyRows() {
+  window._loadingBehaviorRows = true;
+  try {
+    const [engagementRes, addonRes] = await Promise.all([
+      fetch(`${API}/panels/${PRODUCT_ID}/engagement?limit=100`).then(r => r.json()),
+      fetch(`${API}/panels/${PRODUCT_ID}/addon-content?limit=100`).then(r => r.json()).catch(() => ({ data: [] })),
+    ]);
+    const rows = (engagementRes.data || [])
+      .filter(row => row.period_days === 7)
+      .sort((a, b) => String(a.snapshot_date).localeCompare(String(b.snapshot_date)))
+      .map(row => ({
+        date: row.snapshot_date,
+        active_users: row.active_users,
+        new_users: row.new_users,
+        retained_7d: row.retained_7d,
+        retained_30d: row.retained_30d,
+        resurrected_7d: row.resurrected_7d,
+        resurrected_30d: row.resurrected_30d,
+        avg_time_per_user_minutes: row.avg_time_per_user_minutes,
+        avg_time_per_session_minutes: row.avg_time_per_session_minutes,
+        ts_active_users: row.ts_active_users || [],
+        ts_growth: row.ts_growth || [],
+        ts_time_spent: row.ts_time_spent || [],
+        retention_weekly_7d: row.retention_weekly_7d,
+        retention_weekly_30d: row.retention_weekly_30d,
+        retention_monthly_7d: row.retention_monthly_7d,
+        retention_monthly_30d: row.retention_monthly_30d,
+      }));
+    const addonRows = (addonRes.data || [])
+      .filter(row => row.period_days === 7)
+      .sort((a, b) => String(a.snapshot_date).localeCompare(String(b.snapshot_date)))
+      .map(row => ({
+        date: row.snapshot_date,
+        total_entitlements: row.total_entitlements,
+        first_time_entitlements: row.first_time_entitlements,
+        ts_entitlements: row.ts_entitlements || [],
+        ts_first_time_vs_recurring: row.ts_first_time_vs_recurring || [],
+      }));
+    window._behaviorWeeklyRows = rows;
+    window._behaviorAddonWeeklyRows = addonRows;
+    if (currentMode === 'dataAnalysis' && window.currentDataAnalysisBranch === 'userBehavior') {
+      renderUserBehaviorAnalysis();
+    }
+  } catch (err) {
+    console.error('Failed to load user behavior rows:', err);
+    window._behaviorWeeklyRows = [];
+  } finally {
+    window._loadingBehaviorRows = false;
+  }
 }
 
 // ── Tab switching ─────────────────────────
 function showPanel(name) {
+  if (name === 'addon') name = 'revenue';
   // Redirect to valid panel if this one is hidden for current product type
   const isFreeRef = currentProduct && currentProduct.product_type === 'free_referral';
-  if (isFreeRef && (name === 'revenue' || name === 'addon')) {
+  if (isFreeRef && name === 'revenue') {
     name = 'overview';
   }
 
-  const allPanels = ['funnel','revenue','engagement','addon','overview'];
+  const allPanels = ['funnel','revenue','engagement','overview'];
   allPanels.forEach(p => {
     document.getElementById('panel-' + p).classList.add('hidden');
     const tab = document.getElementById('tab-' + p);
@@ -1721,6 +3672,7 @@ function showPanel(name) {
   const activeTab = document.getElementById('tab-' + name);
   activeTab.className = activeTab.className.replace('tab-inactive', 'tab-active');
   renderPanel(name);
+  annotateMetricLabels(document.getElementById('panel-' + name));
   chartsInited[name] = true;
 }
 
@@ -2686,7 +4638,24 @@ function renderRetentionTable() {
 // ── Addon Content Panel ───────────────────
 function renderAddon() {
   const a = allData.addon;
-  if (!a) return;
+  const clearAddonDetails = () => {
+    renderKpiCards('addon-kpi-row', []);
+    ['addon-sources-table', 'addon-items-table'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '<div class="text-gray-500 py-4 text-center">No add-on content data available</div>';
+    });
+    ['chart-addon-entitlements', 'chart-addon-bundles', 'chart-addon-first-recurring', 'chart-addon-arpu', 'chart-addon-arppu'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const inst = echarts.getInstanceByDom(el);
+      if (inst) inst.dispose();
+      el.innerHTML = '';
+    });
+  };
+  if (!a) {
+    clearAddonDetails();
+    return;
+  }
 
   // KPI source-of-truth: scraped KPI strip first, scalar/cross-panel fallbacks
   // for fields that the addon panel doesn't expose directly. Add-on Revenue
@@ -2805,6 +4774,8 @@ function renderAddon() {
           </tr>`).join('')}
         </tbody>
       </table>`;
+  } else {
+    document.getElementById('addon-sources-table').innerHTML = '<div class="text-gray-500 py-4 text-center">No entitlement source data available</div>';
   }
 
   // ── Add-on content items (table) ──
@@ -2826,15 +4797,19 @@ function renderAddon() {
           </tr>`).join('')}
         </tbody>
       </table>`;
+  } else {
+    document.getElementById('addon-items-table').innerHTML = '<div class="text-gray-500 py-4 text-center">No add-on item data available</div>';
   }
 }
 
 function renderPanel(name) {
   if (name === 'overview') renderOverview();
   else if (name === 'funnel') renderFunnel();
-  else if (name === 'revenue') renderRevenue();
+  else if (name === 'revenue') {
+    renderRevenue();
+    renderAddon();
+  }
   else if (name === 'engagement') renderEngagement();
-  else if (name === 'addon') renderAddon();
 }
 
 // ── Load Data ─────────────────────────────
@@ -2843,22 +4818,34 @@ async function loadProducts() {
   const products = res.data || [];
   // Expose to compare page module (lives in comparePage.js, lazy-init).
   window.allProducts = products;
-  // Build option DOM nodes with textContent so a hostile product name can't
-  // inject HTML into the page. (Same defense-in-depth concern as the
-  // updateProductHeader fix.)
-  const select = document.getElementById('product-select');
-  select.innerHTML = '';
-  for (const p of products) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.name;
-    if (p.id === PRODUCT_ID) opt.selected = true;
-    select.appendChild(opt);
-  }
-  if (products.length <= 1) select.style.display = 'none';
+
+  const populateProductSelect = select => {
+    if (!select) return;
+    // Build option DOM nodes with textContent so a hostile product name can't
+    // inject HTML into the page. (Same defense-in-depth concern as the
+    // updateProductHeader fix.)
+    select.innerHTML = '';
+    for (const p of products) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (p.id === PRODUCT_ID) opt.selected = true;
+      select.appendChild(opt);
+    }
+    if (products.length <= 1) select.style.display = 'none';
+  };
+
+  populateProductSelect(document.getElementById('product-select'));
+  populateProductSelect(document.getElementById('analysis-product-select'));
+  populateProductSelect(document.getElementById('behavior-product-select'));
   currentProduct = products.find(p => p.id === PRODUCT_ID) || products[0] || null;
   if (currentProduct) {
     PRODUCT_ID = currentProduct.id;
+    document.getElementById('product-select').value = PRODUCT_ID;
+    const analysisSelect = document.getElementById('analysis-product-select');
+    if (analysisSelect) analysisSelect.value = PRODUCT_ID;
+    const behaviorSelect = document.getElementById('behavior-product-select');
+    if (behaviorSelect) behaviorSelect.value = PRODUCT_ID;
     updateProductHeader();
   }
   return products;
@@ -2907,6 +4894,10 @@ function updateProductHeader() {
 function onProductChange() {
   const select = document.getElementById('product-select');
   PRODUCT_ID = select.value;
+  const analysisSelect = document.getElementById('analysis-product-select');
+  if (analysisSelect) analysisSelect.value = PRODUCT_ID;
+  const behaviorSelect = document.getElementById('behavior-product-select');
+  if (behaviorSelect) behaviorSelect.value = PRODUCT_ID;
   // Reset charts + monthly cache (different product has different month list)
   chartsInited = {};
   Object.keys(_pendingChartRenders).forEach(k => delete _pendingChartRenders[k]);
@@ -2916,7 +4907,18 @@ function onProductChange() {
   selectedFunnelDayStart = '';
   selectedFunnelDayEnd = '';
   lastFunnelDayBoundsKey = '';
+  resetExposureAnalysisCache();
+  resetUserBehaviorCache();
+  resetRevenueLineCache();
   loadAll();
+}
+
+function onAnalysisProductChange() {
+  const analysisSelect = document.getElementById('analysis-product-select');
+  const mainSelect = document.getElementById('product-select');
+  if (!analysisSelect) return;
+  if (mainSelect) mainSelect.value = analysisSelect.value;
+  onProductChange();
 }
 
 async function loadAll() {
@@ -2935,6 +4937,7 @@ async function loadAll() {
     window.currentUser = meBody.data;
     setupRoleGates(window.currentUser.role);
     setupUserMenu(window.currentUser);
+    setupUserManagementGate(window.currentUser);
 
     // Load products first (builds selector, sets currentProduct)
     await loadProducts();
@@ -2942,9 +4945,10 @@ async function loadAll() {
     // Fetch available weeks from backend
     const weeksRes = await fetch(`${API}/panels/${PRODUCT_ID}/weeks`).then(r => r.json());
     const weekDates = (weeksRes.data && weeksRes.data.weeks) || [];
+    const defaultWeekDate = weeksRes.data && weeksRes.data.defaultWeek;
 
     // Build week dropdowns
-    buildWeekDropdowns(weekDates);
+    buildWeekDropdowns(weekDates, defaultWeekDate);
 
     // If we're in monthly mode (operator was viewing a different product in
     // monthly view and just switched), re-initialise the month picker for
@@ -2974,8 +4978,11 @@ async function loadAll() {
       `${totalWeeks} weeks available` + (latest ? ` · latest: ${latest.label}` : '');
 
     // Render the currently visible panel (or default to funnel)
-    const visiblePanel = ['overview','funnel','revenue','engagement','addon']
-      .find(p => !document.getElementById('panel-' + p).classList.contains('hidden')) || 'overview';
+    const visiblePanel = ['overview','funnel','revenue','engagement']
+      .find(p => {
+        const el = document.getElementById('panel-' + p);
+        return el && !el.classList.contains('hidden');
+      }) || 'overview';
     showPanel(visiblePanel);
 
   } catch (err) {
@@ -2989,6 +4996,16 @@ window.addEventListener('load', loadAll);
 // ── Auth helpers ─────────────────────────────────────────────────────────
 const ROLE_RANK = { viewer: 1, operator: 2, admin: 3 };
 function roleAtLeast(role, min) { return (ROLE_RANK[role] || 0) >= (ROLE_RANK[min] || 0); }
+function canOpenUserManagement(user) {
+  return Boolean(user?.canManageUsers) || String(user?.email || '').toLowerCase() === 'louisdong1231@gmail.com';
+}
+
+function setupUserManagementGate(user) {
+  const allowed = canOpenUserManagement(user);
+  document.getElementById('mode-group-users')?.classList.toggle('hidden', !allowed);
+  document.getElementById('mode-tab-adminDatabase')?.classList.toggle('hidden', !allowed);
+  if (!allowed && (currentMode === 'userManagement' || currentMode === 'adminDatabase')) showMode('single');
+}
 
 /**
  * Hide every element marked with `data-min-role="..."` if the current user's
@@ -3006,9 +5023,6 @@ function setupRoleGates(role) {
 function setupUserMenu(user) {
   const host = document.getElementById('user-menu');
   if (!host) return;
-  const adminLink = roleAtLeast(user.role, 'admin')
-    ? `<button id="user-menu-users" class="text-xs text-blue-400 hover:text-blue-300">用户管理</button>`
-    : '';
   // The previousLogin block is the security signal: "the last time someone
   // logged in as you was X from Y" — if that doesn't look like you, time
   // to revoke.
@@ -3026,7 +5040,6 @@ function setupUserMenu(user) {
     </span>
     <button id="user-menu-password" class="text-xs text-gray-400 hover:text-white">修改密码</button>
     <button id="user-menu-revoke" class="text-xs text-gray-400 hover:text-white" title="登出我在其他设备上的所有会话">登出其他设备</button>
-    ${adminLink}
     <button id="user-menu-logout" class="text-xs text-gray-400 hover:text-white">登出</button>
   `;
   // textContent for email + prev so a hostile display_name can't inject HTML.
@@ -3040,10 +5053,6 @@ function setupUserMenu(user) {
   });
   document.getElementById('user-menu-password').addEventListener('click', changeOwnPassword);
   document.getElementById('user-menu-revoke').addEventListener('click', revokeOtherSessions);
-  const usersBtn = document.getElementById('user-menu-users');
-  if (usersBtn && window.UsersPage) {
-    usersBtn.addEventListener('click', () => window.UsersPage.open());
-  }
 }
 
 function formatLocal(iso) {
@@ -3180,6 +5189,7 @@ const CADENCE_LABELS_CN = { daily: '每日', weekly: '每周', monthly: '每月'
 
 function describeTask(t) {
   const hhmm = String(t.hour).padStart(2,'0') + ':' + String(t.minute).padStart(2,'0');
+  if (t.granularity === 'daily_funnel') return `Funnel 每日 ${hhmm} 抓昨天`;
   if (t.cadence === 'daily') return `每日 ${hhmm}`;
   if (t.cadence === 'weekly') return `每周${DOW_LABELS_CN[t.day_of_week ?? 1]} ${hhmm}`;
   return `每月 ${t.day_of_month ?? 1} 号 ${hhmm}`;
@@ -3213,10 +5223,11 @@ async function loadScheduleConfig() {
 }
 
 function renderTaskColumns(tasks) {
-  const cols = { weekly: [], monthly: [] };
+  const cols = { weekly: [], monthly: [], daily_funnel: [] };
   for (const t of tasks) {
     if (t.granularity === 'weekly') cols.weekly.push(t);
-    else cols.monthly.push(t);
+    else if (t.granularity === 'monthly') cols.monthly.push(t);
+    else if (t.granularity === 'daily_funnel') cols.daily_funnel.push(t);
   }
   for (const [gran, list] of Object.entries(cols)) {
     const host = document.getElementById('sched-tasks-' + gran);
@@ -3264,8 +5275,8 @@ function openTaskEditor(granularity, existing) {
   document.getElementById('task-id').value = existing?.id ?? '';
   document.getElementById('task-granularity').value = granularity;
   document.getElementById('task-editor-title').textContent = existing
-    ? `编辑任务 #${existing.id}（${granularity === 'weekly' ? '周维度' : '月维度'}）`
-    : `新建任务（${granularity === 'weekly' ? '周维度' : '月维度'}）`;
+    ? `编辑任务 #${existing.id}（${taskGranularityLabel(granularity)}）`
+    : `新建任务（${taskGranularityLabel(granularity)}）`;
   // Defaults / restore
   document.getElementById('task-cadence').value = existing?.cadence ?? (granularity === 'monthly' ? 'monthly' : 'daily');
   document.getElementById('task-dow').value = String(existing?.day_of_week ?? 1);
@@ -3274,8 +5285,19 @@ function openTaskEditor(granularity, existing) {
   const mm = String(existing?.minute ?? 0).padStart(2,'0');
   document.getElementById('task-time').value = `${hh}:${mm}`;
   document.getElementById('task-label').value = existing?.label ?? '';
+  const cadenceEl = document.getElementById('task-cadence');
+  cadenceEl.disabled = granularity === 'daily_funnel';
+  cadenceEl.classList.toggle('opacity-60', granularity === 'daily_funnel');
   onTaskCadenceChange();
   document.getElementById('task-editor').classList.remove('hidden');
+}
+
+function taskGranularityLabel(granularity) {
+  return {
+    weekly: '周维度',
+    monthly: '月维度',
+    daily_funnel: 'Funnel 日更',
+  }[granularity] || granularity;
 }
 
 function closeTaskEditor() {
@@ -3419,6 +5441,136 @@ function dismissSchedulerErrorBanner() {
   hideSchedulerErrorBanner();
 }
 
+function fmtAuditValue(v, metric) {
+  if (v == null || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return /revenue|refund/.test(metric) ? fmtUSD(n) : fmt(n);
+}
+
+function auditStatusLabel(status) {
+  return {
+    diff: '<span class="text-red-300">差异</span>',
+    missing_monthly: '<span class="text-amber-300">缺月度</span>',
+    missing_weekly: '<span class="text-amber-300">缺周/日</span>',
+  }[status] || `<span class="text-gray-400">${escapeHtml(status)}</span>`;
+}
+
+function renderMonthlyAuditResult(data) {
+  const host = document.getElementById('monthly-audit-result');
+  if (!host) return;
+  const summary = data.summary || {};
+  const issues = data.issues || [];
+  const cards = [
+    ['检查项', summary.checks ?? 0, 'text-gray-100'],
+    ['通过', summary.ok ?? 0, 'text-green-300'],
+    ['差异', summary.diff ?? 0, 'text-red-300'],
+    ['缺月度基准', summary.missingMonthly ?? 0, 'text-amber-300'],
+    ['缺周/日源', summary.missingWeekly ?? 0, 'text-amber-300'],
+  ].map(([label, value, color]) => `
+    <div class="bg-gray-950 border border-gray-800 rounded p-2">
+      <div class="text-[10px] text-gray-500">${label}</div>
+      <div class="text-sm font-semibold ${color}">${fmt(value)}</div>
+    </div>
+  `).join('');
+
+  const rows = issues.slice(0, 100).map(i => `
+    <tr class="border-t border-gray-800">
+      <td class="py-1.5 pr-3 text-gray-300">${escapeHtml(i.month)}</td>
+      <td class="py-1.5 pr-3 text-gray-300">${escapeHtml(i.productName)}</td>
+      <td class="py-1.5 pr-3 text-gray-400">${escapeHtml(i.panel)}${i.attribution ? `<div class="text-[10px] text-gray-600">${escapeHtml(i.attribution)}</div>` : ''}</td>
+      <td class="py-1.5 pr-3 text-gray-300">${escapeHtml(i.metric)}</td>
+      <td class="py-1.5 pr-3 text-right text-gray-300">${fmtAuditValue(i.monthlyValue, i.metric)}</td>
+      <td class="py-1.5 pr-3 text-right text-gray-300">${fmtAuditValue(i.recomputedValue, i.metric)}</td>
+      <td class="py-1.5 pr-3 text-right ${Math.abs(Number(i.diff || 0)) > 0 ? 'text-red-300' : 'text-gray-400'}">${i.diff == null ? '—' : fmtAuditValue(i.diff, i.metric)}</td>
+      <td class="py-1.5 text-right">${auditStatusLabel(i.status)}</td>
+    </tr>
+  `).join('');
+
+  host.innerHTML = `
+    <div class="grid grid-cols-2 md:grid-cols-5 gap-2 mb-3">${cards}</div>
+    <div class="text-[11px] text-gray-500 mb-2">截止日期：${escapeHtml(summary.cutoffDate || '')}；仅展示未通过/缺失项，最多 100 条。</div>
+    ${issues.length ? `
+      <div class="max-h-80 overflow-auto border border-gray-800 rounded">
+        <table class="w-full text-[11px]">
+          <thead class="sticky top-0 bg-gray-900 text-gray-500">
+            <tr>
+              <th class="py-1.5 pr-3 text-left font-medium">月份</th>
+              <th class="py-1.5 pr-3 text-left font-medium">产品</th>
+              <th class="py-1.5 pr-3 text-left font-medium">面板</th>
+              <th class="py-1.5 pr-3 text-left font-medium">指标</th>
+              <th class="py-1.5 pr-3 text-right font-medium">月度值</th>
+              <th class="py-1.5 pr-3 text-right font-medium">日序列重算</th>
+              <th class="py-1.5 pr-3 text-right font-medium">差值</th>
+              <th class="py-1.5 text-right font-medium">状态</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    ` : '<div class="text-green-300">没有发现差异或缺失。</div>'}
+  `;
+}
+
+async function runMonthlyAudit() {
+  const btn = document.getElementById('btn-monthly-audit');
+  const host = document.getElementById('monthly-audit-result');
+  if (!btn || !host) return;
+  btn.disabled = true;
+  btn.classList.add('opacity-60');
+  host.innerHTML = '<span class="text-yellow-300">正在检查历史月度数据…</span>';
+  try {
+    const res = await fetch(`${API}/scrape/monthly-audit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cutoffDays: 28, maxIssues: 500 }),
+    }).then(r => r.json());
+    if (!res.ok) {
+      host.innerHTML = `<span class="text-red-300">检查失败：${escapeHtml(res.error || 'unknown')}</span>`;
+      return;
+    }
+    renderMonthlyAuditResult(res.data);
+  } catch (err) {
+    host.innerHTML = `<span class="text-red-300">检查失败：${escapeHtml(err.message || String(err))}</span>`;
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove('opacity-60');
+  }
+}
+
+async function fetchMissingMonthlyBaselines() {
+  const btn = document.getElementById('btn-fetch-monthly-missing');
+  const host = document.getElementById('monthly-audit-result');
+  if (!btn || !host) return;
+  if (!confirm('这会打开 Meta 并补抓一批缺失的历史月度基准。一次最多 12 个缺口，可能运行较久，也可能遇到限流。继续？')) return;
+
+  btn.disabled = true;
+  btn.classList.add('opacity-60');
+  host.innerHTML = '<span class="text-yellow-300">正在从 Meta 补抓缺失月度基准…</span>';
+  try {
+    const res = await fetch(`${API}/scrape/monthly-audit/fetch-missing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cutoffDays: 28, maxUnits: 12 }),
+    }).then(r => r.json());
+    if (!res.ok) {
+      host.innerHTML = `<span class="text-red-300">补抓失败：${escapeHtml(res.error || 'unknown')}</span>`;
+      return;
+    }
+    const units = res.data?.units || [];
+    const batches = res.data?.batches || [];
+    host.innerHTML = `
+      <div class="text-green-300">补抓完成：${fmt(units.length)} 个缺失月度基准，${fmt(batches.length)} 个批次。</div>
+      <div class="text-[11px] text-gray-500 mt-1">正在重新检查历史月度数据…</div>
+    `;
+    await runMonthlyAudit();
+  } catch (err) {
+    host.innerHTML = `<span class="text-red-300">补抓失败：${escapeHtml(err.message || String(err))}</span>`;
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove('opacity-60');
+  }
+}
+
 /**
  * Poll /api/scrape/scheduler every 30s. Drives both the persistent error
  * banner and (for transient signals like "task fired" or success after
@@ -3500,10 +5652,13 @@ function saveScheduleConfig() {}
 // Handle resize — covers single-product page (chart-*) and compare-analysis
 // page (compare-a-echarts, compare-b-*-{free,paid,scatter}).
 window.addEventListener('resize', () => {
-  document.querySelectorAll('[id^="chart-"], [id^="compare-a-echarts"], [id^="compare-b-"]').forEach(el => {
+  document.querySelectorAll('[id^="chart-"], [id^="analysis-chart-"], [id^="compare-a-echarts"], [id^="compare-b-"]').forEach(el => {
     const inst = echarts.getInstanceByDom(el);
     if (inst) inst.resize();
   });
+  if (typeof window._analysisExposureConnector === 'function') {
+    setTimeout(window._analysisExposureConnector, 80);
+  }
 });
 </script>
 <style>

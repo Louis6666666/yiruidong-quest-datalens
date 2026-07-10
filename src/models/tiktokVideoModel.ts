@@ -26,6 +26,10 @@ export interface TiktokVideo {
   subscribers?: number | null;
   avg_view_duration_sec?: number | null;
   retention_rate?: number | null;
+  active_count?: number | null;
+  active_rate?: number | null;
+  completion_3s_rate?: number | null;
+  apv?: number | null;
   metrics_count?: number | null;
 }
 
@@ -52,6 +56,10 @@ export interface TiktokVideoInput {
   subscribers?: number | null;
   avg_view_duration_sec?: number | null;
   retention_rate?: number | null;
+  active_count?: number | null;
+  active_rate?: number | null;
+  completion_3s_rate?: number | null;
+  apv?: number | null;
 }
 
 function normalizeNumber(v: number | null | undefined): number | null {
@@ -72,6 +80,10 @@ export const TiktokVideoModel = {
              latest.subscribers,
              latest.avg_view_duration_sec,
              latest.retention_rate,
+             latest.active_count,
+             latest.active_rate,
+             latest.completion_3s_rate,
+             latest.apv,
              COALESCE(mc.metrics_count, 0) AS metrics_count
       FROM tiktok_videos v
       LEFT JOIN tiktok_video_metrics latest
@@ -96,6 +108,52 @@ export const TiktokVideoModel = {
       ) mc ON mc.video_id_ref = v.id
       ORDER BY v.published_at DESC, v.id DESC
     `).all() as TiktokVideo[];
+  },
+
+  listByProduct(productId: string): TiktokVideo[] {
+    return getDb().prepare(`
+      SELECT v.*,
+             latest.metric_date,
+             latest.source,
+             latest.source_detail,
+             latest.views,
+             latest.likes,
+             latest.comments,
+             latest.shares,
+             latest.subscribers,
+             latest.avg_view_duration_sec,
+             latest.retention_rate,
+             latest.active_count,
+             latest.active_rate,
+             latest.completion_3s_rate,
+             latest.apv,
+             COALESCE(mc.metrics_count, 0) AS metrics_count
+      FROM tiktok_videos v
+      LEFT JOIN tiktok_video_metrics latest
+        ON latest.id = (
+          SELECT id FROM tiktok_video_metrics
+          WHERE video_id_ref = v.id
+          ORDER BY metric_date DESC,
+                   CASE
+                     WHEN source = 'manual' THEN 100
+                     WHEN source = 'tiktok_display_api' THEN 90
+                     WHEN source = 'tiktok_business_api' THEN 95
+                     WHEN source = 'tiktok_studio' THEN 95
+                     WHEN source = 'public_estimate' THEN 80
+                     ELSE 50
+                   END DESC,
+                   updated_at DESC,
+                   id DESC
+          LIMIT 1
+        )
+      LEFT JOIN (
+        SELECT video_id_ref, COUNT(*) AS metrics_count
+        FROM tiktok_video_metrics
+        GROUP BY video_id_ref
+      ) mc ON mc.video_id_ref = v.id
+      WHERE v.product_id = ?
+      ORDER BY v.published_at DESC, v.id DESC
+    `).all(productId) as TiktokVideo[];
   },
 
   findById(id: number): TiktokVideo | null {
@@ -161,7 +219,8 @@ export const TiktokVideoModel = {
     if (
       input.metric_date || input.views != null || input.likes != null || input.comments != null ||
       input.shares != null || input.subscribers != null || input.retention_rate != null ||
-      input.avg_view_duration_sec != null
+      input.avg_view_duration_sec != null || input.active_count != null || input.active_rate != null ||
+      input.completion_3s_rate != null || input.apv != null
     ) {
       this.upsertMetric(id, input);
     }
@@ -172,9 +231,11 @@ export const TiktokVideoModel = {
   upsertMetric(videoId: number, input: TiktokVideoInput): void {
     getDb().prepare(`
       INSERT INTO tiktok_video_metrics
-        (video_id_ref, metric_date, source, source_detail, views, likes, comments, shares, subscribers, avg_view_duration_sec, retention_rate)
+        (video_id_ref, metric_date, source, source_detail, views, likes, comments, shares, subscribers, avg_view_duration_sec, retention_rate,
+         active_count, active_rate, completion_3s_rate, apv)
       VALUES
-        (@video_id_ref, @metric_date, @source, @source_detail, @views, @likes, @comments, @shares, @subscribers, @avg_view_duration_sec, @retention_rate)
+        (@video_id_ref, @metric_date, @source, @source_detail, @views, @likes, @comments, @shares, @subscribers, @avg_view_duration_sec, @retention_rate,
+         @active_count, @active_rate, @completion_3s_rate, @apv)
       ON CONFLICT(video_id_ref, metric_date, source) DO UPDATE SET
         source_detail=excluded.source_detail,
         views=excluded.views,
@@ -184,6 +245,10 @@ export const TiktokVideoModel = {
         subscribers=excluded.subscribers,
         avg_view_duration_sec=excluded.avg_view_duration_sec,
         retention_rate=excluded.retention_rate,
+        active_count=excluded.active_count,
+        active_rate=excluded.active_rate,
+        completion_3s_rate=excluded.completion_3s_rate,
+        apv=excluded.apv,
         updated_at=datetime('now')
     `).run({
       video_id_ref: videoId,
@@ -197,6 +262,10 @@ export const TiktokVideoModel = {
       subscribers: normalizeNumber(input.subscribers),
       avg_view_duration_sec: normalizeNumber(input.avg_view_duration_sec),
       retention_rate: normalizeNumber(input.retention_rate),
+      active_count: normalizeNumber(input.active_count),
+      active_rate: normalizeNumber(input.active_rate),
+      completion_3s_rate: normalizeNumber(input.completion_3s_rate),
+      apv: normalizeNumber(input.apv),
     });
   },
 

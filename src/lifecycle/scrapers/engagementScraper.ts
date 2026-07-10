@@ -12,6 +12,7 @@ import { downloadEngagementCsvs, getAnalyticsDateRange } from '@scraper/analytic
 import { RateLimitError } from '@scraper/rateLimit';
 import { firstNumber, scrapeCapturedPanel } from './shared';
 import { mapEngagementCsv } from './csvMappers';
+import { engagementScalarsFromKpis } from '@workers/panels/kpiScalars';
 
 export const EngagementScraper: PanelScraper = {
   name: 'engagement',
@@ -22,6 +23,8 @@ export const EngagementScraper: PanelScraper = {
     try {
       const range = getAnalyticsDateRange(options.dateRange);
       const result = await downloadEngagementCsvs(page, product, options.dateRange);
+      const csvData = mapEngagementCsv(result.downloads);
+      const kpiScalars = engagementScalarsFromKpis(result.kpis);
       return {
         panel: 'engagement',
         success: true,
@@ -29,7 +32,8 @@ export const EngagementScraper: PanelScraper = {
           product_id: product.id,
           snapshot_date: range.snapshotDate,
           period_days: range.periodDays,
-          ...mapEngagementCsv(result.downloads),
+          ...csvData,
+          ...kpiScalars,
           kpis: result.kpis,
         },
         downloads: result.downloads,

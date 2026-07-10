@@ -19,6 +19,7 @@ type ChromePuppeteerCookie = {
 
 const DEFAULT_PROFILE = process.env.CHROME_PROFILE || 'Default';
 const COOKIE_URLS = [
+  'https://developers.meta.com/',
   'https://dashboard.oculus.com/',
   'https://auth.oculus.com/',
   'https://auth.meta.com/',

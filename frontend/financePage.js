@@ -242,7 +242,7 @@
     }).join('');
 
     const metricOptions = METRICS
-      .map(x => `<option value="${x.key}" ${x.key === state.finance.metricKey ? 'selected' : ''}>${escapeText(x.label)}</option>`)
+      .map(x => `<option class="metric-additive-label" value="${x.key}" ${x.key === state.finance.metricKey ? 'selected' : ''}>${escapeText(x.label)}</option>`)
       .join('');
 
     host.innerHTML = `

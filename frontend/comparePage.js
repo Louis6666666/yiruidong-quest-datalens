@@ -191,6 +191,22 @@
   ];
 
   const METRIC_BY_KEY = Object.fromEntries(METRICS.map(m => [m.key, m]));
+  const ADDITIVE_METRIC_KEYS = new Set([
+    'clicks', 'conversions', 'wishlist_adds', 'new_users',
+    'paying_users_copies', 'total_revenue',
+  ]);
+
+  function metricAggregationKind(metricOrKey) {
+    const key = typeof metricOrKey === 'string' ? metricOrKey : metricOrKey?.key;
+    if (!key) return null;
+    return ADDITIVE_METRIC_KEYS.has(key) ? 'additive' : 'nonadditive';
+  }
+
+  function metricLabelClass(metricOrKey) {
+    return metricAggregationKind(metricOrKey) === 'additive'
+      ? 'metric-additive-label'
+      : 'metric-nonadditive-label';
+  }
 
   const FUNNEL_SURFACE_METRICS = new Set(['reach', 'clicks', 'conversions', 'wishlist_adds']);
   const FUNNEL_SURFACE_BREAKDOWNS = [
@@ -520,6 +536,11 @@
     return true;
   }
 
+  function clearEventsForProduct(productId) {
+    writeLocalEvents(productId, []);
+    state.eventsByProduct[productId] = [];
+  }
+
   function isReadonlyMutationError(res) {
     return res && !res.ok && /read-only|readonly|mutations are disabled/i.test(String(res.error || ''));
   }
@@ -621,8 +642,10 @@
     activeTab: 'single',
     /** Union of all available snapshot Sundays across selected products (Section A). */
     availableWeeksA: [],
+    availableDatesA: [],
     availableWeeksB: [],
     availableWeeks0: [],
+    availableDates0: [],
     section0: {
       productId: null,                              // single product
       selectedMetricKeys: ['reach', 'conversions', 'active_users', 'total_revenue'],  // default set
@@ -755,7 +778,32 @@
         })
         .map(r => ({ x: r.date, y: Number(sh.derive(r.metrics)), date: r.date }));
     }
-    return buildSeriesFromShadow(rows, sh.key, startDate, endDate);
+    const series = buildSeriesFromShadow(rows, sh.key, startDate, endDate);
+    if (
+      (period === 'day' || period === 'week' || period === 'month')
+      && sh.panel === 'funnel'
+      && (sh.attr ?? '') === 'last-touch surface'
+    ) {
+      const fallbackRows = await fetchShadowAll(productId, 'funnel', period, 'event surface');
+      const fallbackSeries = buildSeriesFromShadow(fallbackRows, sh.key, startDate, endDate);
+      const byDate = new Map(series.map(point => [point.x, point]));
+      let incompleteLastTouchWeeks = new Set();
+      if (period === 'week') {
+        const snapshots = await fetchPanelHistory(productId, 'funnel');
+        incompleteLastTouchWeeks = new Set(
+          snapshots
+            .filter(s => s && s.period_days === 7 && s.attribution === 'last-touch surface')
+            .filter(s => !Array.isArray(s.ts_funnel) || s.ts_funnel.length < 7)
+            .map(s => s.snapshot_date),
+        );
+      }
+      for (const point of fallbackSeries) {
+        const current = byDate.get(point.x);
+        if (!current || Number(current.y) === 0 || incompleteLastTouchWeeks.has(point.x)) byDate.set(point.x, point);
+      }
+      return [...byDate.values()].sort((a, b) => String(a.x).localeCompare(String(b.x)));
+    }
+    return series;
   }
 
   function breakdownOptionsForMetric(metric, period) {
@@ -883,6 +931,45 @@
     const attr  = sh.attr ?? '';
     const sets = await Promise.all(
       productIds.map(pid => fetchShadowAll(pid, panel, 'week', attr))
+    );
+    const dates = new Set();
+    for (const rows of sets) for (const r of rows) dates.add(r.date);
+    return [...dates].sort();
+  }
+
+  async function shadowAvailableMonths(productIds, metric) {
+    const sh = metric.shadow;
+    if (!sh) return [];
+    const panel = sh.panel === 'revenue+addon' ? 'revenue' : sh.panel;
+    const attr  = sh.attr ?? '';
+    const attrs = panel === 'funnel' && attr === 'last-touch surface'
+      ? ['last-touch surface', 'event surface']
+      : [attr];
+    const sets = await Promise.all(
+      productIds.flatMap(pid => attrs.map(a => fetchShadowAll(pid, panel, 'month', a)))
+    );
+    const dates = new Set();
+    for (const rows of sets) for (const r of rows) dates.add(r.date);
+    return [...dates].sort();
+  }
+
+  async function shadowAvailableDates(productIds, metric) {
+    const sh = metric.shadow;
+    if (!sh) return [];
+    const panel = sh.panel === 'revenue+addon' ? 'revenue' : sh.panel;
+    const attr  = sh.attr ?? '';
+    const sets = await Promise.all(
+      productIds.map(pid => fetchShadowAll(pid, panel, 'day', attr))
+    );
+    const dates = new Set();
+    for (const rows of sets) for (const r of rows) dates.add(r.date);
+    return [...dates].sort();
+  }
+
+  async function shadowAvailableFunnelDates(productIds) {
+    const attrs = ['last-touch surface', 'event surface'];
+    const sets = await Promise.all(
+      productIds.flatMap(pid => attrs.map(attr => fetchShadowAll(pid, 'funnel', 'day', attr)))
     );
     const dates = new Set();
     for (const rows of sets) for (const r of rows) dates.add(r.date);
@@ -1430,6 +1517,12 @@
     const typeOptions = Object.entries(EVENT_TYPE_META).map(([value, meta]) =>
       `<option value="${value}" ${form.event_type === value ? 'selected' : ''}>${meta.label}</option>`
     ).join('');
+    const hasCheckedEvents = events.some(ev => !state.section0.hiddenEventIds.has(Number(ev.id)));
+    const eventActions = [
+      isEditing ? '<button type="button" id="compare-0-event-cancel" class="text-xs text-gray-400 hover:text-gray-200">取消编辑</button>' : '',
+      events.length ? `<button type="button" id="compare-0-event-toggle-all" class="text-xs text-gray-300 hover:text-gray-100">${hasCheckedEvents ? '取消勾选' : '全部勾选'}</button>` : '',
+      events.length ? '<button type="button" id="compare-0-event-delete-all" class="text-xs text-red-300 hover:text-red-200">删除全部</button>' : '',
+    ].filter(Boolean).join('');
     const eventRows = events.length ? events.map(ev => {
       const color = eventColor(ev);
       const checked = state.section0.hiddenEventIds.has(Number(ev.id)) ? '' : 'checked';
@@ -1456,7 +1549,7 @@
           <div class="text-xs font-semibold text-gray-200">事件标注</div>
           <div class="text-[11px] text-gray-500">${isReadonlySnapshot() ? '稳定链接中会保存在当前浏览器。' : '勾选后会在图表中显示对应时间段。'}</div>
         </div>
-        ${isEditing ? '<button type="button" id="compare-0-event-cancel" class="text-xs text-gray-400 hover:text-gray-200">取消编辑</button>' : ''}
+        ${eventActions ? `<div class="flex items-center gap-3">${eventActions}</div>` : ''}
       </div>
       <form id="compare-0-event-form" class="grid grid-cols-1 md:grid-cols-12 gap-2 mb-3">
         <input name="title" value="${escapeHtml(form.title || '')}" placeholder="事件名称，如 5月促销"
@@ -1580,7 +1673,7 @@
       return `<div class="rounded bg-gray-800/70 px-2 py-1">
         <label class="inline-flex items-center gap-1 text-xs cursor-pointer">
           <input type="checkbox" class="compare-0-metric" data-key="${m.key}" ${selected ? 'checked' : ''} />
-          <span class="text-gray-200">${escapeHtml(m.label)}</span>
+          <span class="${metricLabelClass(m)}">${escapeHtml(m.label)}</span>
         </label>
         ${splitButton}
       </div>`;
@@ -1606,7 +1699,13 @@
         <div class="text-xs text-gray-500 mb-1">lifecycle · 活跃留存变现</div>
         <div class="flex flex-wrap gap-1">${grouped.lifecycle.map(metricControl).join('')}</div>
       </div>
-      ${renderRangeRow('compare-0', state.availableWeeks0, state.section0.rangeStart, state.section0.rangeEnd)}
+      ${renderRangeRow(
+        'compare-0',
+        period === 'day' ? state.availableDates0 : state.availableWeeks0,
+        state.section0.rangeStart,
+        state.section0.rangeEnd,
+        period === 'day' ? 'day' : 'week'
+      )}
       ${renderEventPanel0(productId)}
     `;
 
@@ -1647,18 +1746,23 @@
     });
     host.querySelectorAll('.compare-0-gran').forEach(el => {
       el.addEventListener('click', () => {
-        state.section0.granularity = el.getAttribute('data-gran');
+        const nextGranularity = el.getAttribute('data-gran');
+        if (state.section0.granularity !== nextGranularity) {
+          state.section0.rangeStart = null;
+          state.section0.rangeEnd = null;
+        }
+        state.section0.granularity = nextGranularity;
         if (state.section0.granularity !== 'week') state.section0.selectedCommentContext = null;
         renderControls0();
         renderCharts0();
       });
     });
-    bindRangeRow('compare-0', state.availableWeeks0, (start, end) => {
+    bindRangeRow('compare-0', period === 'day' ? state.availableDates0 : state.availableWeeks0, (start, end) => {
       state.section0.rangeStart = start;
       state.section0.rangeEnd = end;
       renderControls0();
       renderCharts0();
-    });
+    }, period === 'day' ? 'day' : 'week');
     const eventForm = host.querySelector('#compare-0-event-form');
     if (eventForm) {
       eventForm.addEventListener('submit', e => {
@@ -1678,6 +1782,57 @@
       cancelEdit.addEventListener('click', () => {
         state.section0.editingEventId = null;
         renderControls0();
+      });
+    }
+    const toggleAllEvents = host.querySelector('#compare-0-event-toggle-all');
+    if (toggleAllEvents) {
+      toggleAllEvents.addEventListener('click', () => {
+        const productId = state.section0.productId;
+        const events = state.eventsByProduct[productId] || [];
+        const hasChecked = events.some(ev => !state.section0.hiddenEventIds.has(Number(ev.id)));
+        for (const ev of events) {
+          const id = Number(ev.id);
+          if (hasChecked) state.section0.hiddenEventIds.add(id);
+          else state.section0.hiddenEventIds.delete(id);
+        }
+        renderControls0();
+        renderCharts0();
+      });
+    }
+    const deleteAllEvents = host.querySelector('#compare-0-event-delete-all');
+    if (deleteAllEvents) {
+      deleteAllEvents.addEventListener('click', async () => {
+        const productId = state.section0.productId;
+        const count = (state.eventsByProduct[productId] || []).length;
+        if (!count) return;
+        if (!window.confirm(`删除当前产品的全部 ${count} 个事件标注？`)) return;
+        if (isReadonlySnapshot()) {
+          clearEventsForProduct(productId);
+          state.section0.hiddenEventIds = new Set();
+          state.section0.editingEventId = null;
+          renderControls0();
+          renderCharts0();
+          return;
+        }
+        const res = await fetch(`${API}/products/${encodeURIComponent(productId)}/events`, { method: 'DELETE' }).then(r => r.json());
+        if (!res.ok) {
+          if (isReadonlyMutationError(res)) {
+            clearEventsForProduct(productId);
+            state.section0.hiddenEventIds = new Set();
+            state.section0.editingEventId = null;
+            renderControls0();
+            renderCharts0();
+            return;
+          }
+          alert(res.error || '删除失败');
+          return;
+        }
+        clearEventsForProduct(productId);
+        state.section0.hiddenEventIds = new Set();
+        state.section0.editingEventId = null;
+        await fetchProductEvents(productId, true);
+        renderControls0();
+        renderCharts0();
       });
     }
     host.querySelectorAll('.compare-0-event-visible').forEach(el => {
@@ -1738,12 +1893,17 @@
     if (!productId) { host.innerHTML = ''; if (tableHost) tableHost.innerHTML = ''; return; }
     await fetchProductEvents(productId).catch(err => console.warn('[section0] events fetch failed:', err));
 
-    // Use a "spine" metric (active_users) to derive the available weeks dropdown.
-    const spineMetric = METRIC_BY_KEY['active_users'];
-    state.availableWeeks0 = await shadowAvailableWeeks([productId], spineMetric);
-    if (!state.section0.rangeStart || !state.availableWeeks0.includes(state.section0.rangeStart)
-        || !state.section0.rangeEnd || !state.availableWeeks0.includes(state.section0.rangeEnd)) {
-      const d = defaultRangeFromWeeks(state.availableWeeks0);
+    const period = state.section0.granularity === 'month' ? 'month'
+                 : state.section0.granularity === 'day'   ? 'day'
+                 : 'week';
+    const rangeValues = period === 'day'
+      ? (state.availableDates0 = await shadowAvailableFunnelDates([productId]))
+      : period === 'month'
+      ? (state.availableWeeks0 = await shadowAvailableMonths([productId], METRIC_BY_KEY['active_users']))
+      : (state.availableWeeks0 = await shadowAvailableWeeks([productId], METRIC_BY_KEY['active_users']));
+    if (!state.section0.rangeStart || !rangeValues.includes(state.section0.rangeStart)
+        || !state.section0.rangeEnd || !rangeValues.includes(state.section0.rangeEnd)) {
+      const d = defaultRangeFromWeeks(rangeValues, period === 'day' ? 7 : 26);
       state.section0.rangeStart = d.start;
       state.section0.rangeEnd = d.end;
       renderControls0();
@@ -1769,9 +1929,6 @@
     host.innerHTML = '<div class="text-xs text-gray-500 py-12 text-center">loading…</div>';
     if (tableHost) tableHost.innerHTML = '';
 
-    const period = state.section0.granularity === 'month' ? 'month'
-                 : state.section0.granularity === 'day'   ? 'day'
-                 : 'week';
     renderEventImpactAnalysis0(productId, period);
     if (period === 'week') {
       await fetchComments0(productId).catch(err => {
@@ -2448,7 +2605,7 @@
     const metricsHtml = ['funnel', 'lifecycle'].map(group => {
       const groupLabel = group === 'funnel' ? '漏斗' : '留存变现';
       const opts = METRICS.filter(x => x.group === group)
-        .map(x => `<option value="${x.key}" ${x.key === state.sectionA.metricKey ? 'selected' : ''}>${x.label}</option>`).join('');
+        .map(x => `<option class="${metricLabelClass(x)}" value="${x.key}" ${x.key === state.sectionA.metricKey ? 'selected' : ''}>${x.label}</option>`).join('');
       return `<optgroup label="${groupLabel}">${opts}</optgroup>`;
     }).join('');
 
@@ -2472,7 +2629,13 @@
           <option value="launch" ${state.sectionA.timeAlign === 'launch' ? 'selected' : ''}>上线对齐</option>
         </select>
       </div>
-      ${renderRangeRow('compare-a', state.availableWeeksA, state.sectionA.rangeStart, state.sectionA.rangeEnd)}
+      ${renderRangeRow(
+        'compare-a',
+        state.sectionA.granularity === 'day' ? state.availableDatesA : state.availableWeeksA,
+        state.sectionA.rangeStart,
+        state.sectionA.rangeEnd,
+        state.sectionA.granularity === 'day' ? 'day' : 'week'
+      )}
     `;
 
     host.querySelectorAll('.compare-a-product').forEach(el => {
@@ -2495,17 +2658,21 @@
     host.querySelectorAll('.compare-a-gran').forEach(el => {
       el.addEventListener('click', () => {
         const g = el.getAttribute('data-gran');
+        if (state.sectionA.granularity !== g) {
+          state.sectionA.rangeStart = null;
+          state.sectionA.rangeEnd = null;
+        }
         state.sectionA.granularity = g;
         renderControlsA();
         renderChartA();
       });
     });
-    bindRangeRow('compare-a', state.availableWeeksA, (start, end) => {
+    bindRangeRow('compare-a', state.sectionA.granularity === 'day' ? state.availableDatesA : state.availableWeeksA, (start, end) => {
       state.sectionA.rangeStart = start;
       state.sectionA.rangeEnd = end;
       renderControlsA();
       renderChartA();
-    });
+    }, state.sectionA.granularity === 'day' ? 'day' : 'week');
   }
 
   /**
@@ -2513,29 +2680,32 @@
    * to match the single-product page so the page feels consistent.
    * `prefix` is the id prefix (compare-a / compare-b) so the two sections coexist.
    */
-  function renderRangeRow(prefix, weeks, currentStart, currentEnd) {
-    if (!weeks.length) {
+  function renderRangeRow(prefix, values, currentStart, currentEnd, unit = 'week') {
+    if (!values.length) {
       return `<div class="text-xs text-gray-500">范围: 加载中…</div>`;
     }
-    const presets = [
-      { v: 4, label: '4W' }, { v: 12, label: '12W' }, { v: 26, label: '26W' },
-      { v: 52, label: '52W' }, { v: 'all', label: 'All' },
-    ];
+    const presets = unit === 'day'
+      ? [{ v: 1, label: '1D' }, { v: 3, label: '3D' }, { v: 7, label: '7D' }, { v: 'all', label: 'All' }]
+      : [
+          { v: 4, label: '4W' }, { v: 12, label: '12W' }, { v: 26, label: '26W' },
+          { v: 52, label: '52W' }, { v: 'all', label: 'All' },
+        ];
     const presetHtml = presets.map(p => {
-      const r = applyWeeksPreset(weeks, p.v);
+      const r = applyWeeksPreset(values, p.v);
       const active = currentStart === r.start && currentEnd === r.end;
       const cls = active
         ? 'bg-blue-600 text-white'
         : 'bg-gray-800 text-gray-400 hover:bg-gray-700';
       return `<button data-preset="${p.v}" class="${prefix}-preset px-2 py-0.5 rounded text-xs font-medium ${cls} transition-all">${p.label}</button>`;
     }).join('');
-    const optHtml = weeks.map(s => {
+    const optHtml = values.map(s => {
       const monday = addDaysIso(s, -6);
       const fmt = d => {
         const dt = new Date(d + 'T00:00:00');
         return dt.toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
       };
-      return `<option value="${s}">${fmt(monday)} – ${fmt(s)}</option>`;
+      const label = unit === 'day' ? fmt(s) : `${fmt(monday)} – ${fmt(s)}`;
+      return `<option value="${s}">${label}</option>`;
     }).join('');
     return `<div class="flex flex-wrap items-center gap-2 text-xs">
       <span class="text-gray-500">快速选择:</span>
@@ -2551,11 +2721,11 @@
     </div>`;
   }
 
-  function bindRangeRow(prefix, weeks, onChange) {
+  function bindRangeRow(prefix, values, onChange, unit = 'week') {
     document.querySelectorAll(`.${prefix}-preset`).forEach(el => {
       el.addEventListener('click', () => {
         const v = el.getAttribute('data-preset');
-        const r = applyWeeksPreset(weeks, v === 'all' ? 'all' : Number(v));
+        const r = applyWeeksPreset(values, v === 'all' ? 'all' : Number(v));
         onChange(r.start, r.end);
       });
     });
@@ -2575,9 +2745,9 @@
 
   function renderGranularityPill(cls, current) {
     const opts = [
-      { v: 'day', label: '按周(日颗粒度)' },
-      { v: 'week', label: '按月(周颗粒度)' },
-      { v: 'month', label: '按年(月颗粒度)' },
+      { v: 'day', label: '日' },
+      { v: 'week', label: '周' },
+      { v: 'month', label: '月' },
     ];
     return opts.map(o => {
       const active = o.v === current;
@@ -2614,12 +2784,24 @@
     // pass a wide range so the shadow cache fetches everything at once.
     const isLaunch = state.sectionA.timeAlign === 'launch';
 
-    // Day-period: shadow rows are keyed by the actual calendar date (Mon–Sun).
-    // The range pickers use week-end Sundays, so the first data day of the first
-    // selected week is rangeStart − 6 (Monday).
-    const queryStart = isLaunch ? SHADOW_WIDE_START
-                     : period === 'day' ? addDaysIso(state.sectionA.rangeStart, -6)
-                     : state.sectionA.rangeStart;
+    const freshRangeValues = period === 'day'
+      ? (FUNNEL_SURFACE_METRICS.has(m.key)
+        ? await shadowAvailableFunnelDates(ids)
+        : await shadowAvailableDates(ids, m))
+      : period === 'month'
+      ? await shadowAvailableMonths(ids, m)
+      : await shadowAvailableWeeks(ids, m);
+    if (period === 'day') state.availableDatesA = freshRangeValues;
+    else state.availableWeeksA = freshRangeValues;
+    if (!state.sectionA.rangeStart || !state.sectionA.rangeEnd
+        || !freshRangeValues.includes(state.sectionA.rangeStart)
+        || !freshRangeValues.includes(state.sectionA.rangeEnd)) {
+      const def = defaultRangeFromWeeks(freshRangeValues, period === 'day' ? 7 : 26);
+      state.sectionA.rangeStart = def.start;
+      state.sectionA.rangeEnd = def.end;
+    }
+
+    const queryStart = isLaunch ? SHADOW_WIDE_START : state.sectionA.rangeStart;
     const queryEnd   = isLaunch ? SHADOW_WIDE_END : state.sectionA.rangeEnd;
 
     // Fetch shadow series for each product (parallel, cached after first load).
@@ -2635,17 +2817,6 @@
     } else {
       state.sectionA.comments = [];
       state.sectionA.selectedCommentContext = null;
-    }
-
-    // Refresh available weeks from shadow (period='week') — decoupled from snapshot model.
-    const freshWeeks = await shadowAvailableWeeks(ids, m);
-    state.availableWeeksA = freshWeeks;
-    if (!state.sectionA.rangeStart || !state.sectionA.rangeEnd
-        || !state.availableWeeksA.includes(state.sectionA.rangeStart)
-        || !state.availableWeeksA.includes(state.sectionA.rangeEnd)) {
-      const def = defaultRangeFromWeeks(state.availableWeeksA);
-      state.sectionA.rangeStart = def.start;
-      state.sectionA.rangeEnd = def.end;
     }
 
     const productsData = ids.map(pid => {
@@ -2811,7 +2982,7 @@
 
     const metricOpt = (m, applies) =>
       METRICS.filter(x => x.applies.some(a => applies.includes(a)))
-        .map(x => `<option value="${x.key}" ${x.key === m ? 'selected' : ''}>${x.label}</option>`).join('');
+        .map(x => `<option class="${metricLabelClass(x)}" value="${x.key}" ${x.key === m ? 'selected' : ''}>${x.label}</option>`).join('');
 
     host.innerHTML = `
       <div class="flex flex-wrap items-center gap-3 mb-2">
@@ -3134,7 +3305,7 @@
       productTypeShort, addDaysIso, filterSnapshotsByRange, unionWeeks,
       defaultRangeFromWeeks, applyWeeksPreset,
       METRICS, METRIC_BY_KEY, PRODUCT_PAIRS, PRODUCT_COLORS,
-      fetchShadowSeries, fetchShadowAll, shadowAvailableWeeks,
+      fetchShadowSeries, fetchShadowAll, shadowAvailableWeeks, shadowAvailableMonths,
       SHADOW_WIDE_START, SHADOW_WIDE_END,
       renderGranularityPill, renderRangeRow, bindRangeRow,
       buildCompareXAxes, fmtMetricValue, escapeHtml,

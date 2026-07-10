@@ -3,7 +3,7 @@ import { ScrapingWorker, getScrapingWorkerStatus } from '@workers/scrapingWorker
 import { CollectionRunModel } from '@models/collectionRunModel';
 import { ProductModel } from '@models/productModel';
 import { logger } from '@config/logger';
-import { runWeeklyCollection, runMonthlyCollection, getSchedulerStatus, reloadScheduler, reloadTask } from '@workers/scheduler';
+import { runWeeklyCollection, runMonthlyCollection, runDailyFunnelCollection, runDailyFunnelLastTouchCollection, getSchedulerStatus, reloadScheduler, reloadTask } from '@workers/scheduler';
 import { SchedulerConfigModel } from '@models/schedulerConfigModel';
 import { SchedulerTaskModel, type Granularity, type Cadence } from '@models/schedulerTaskModel';
 import { disallowedPanels } from '@workers/productPanelMatrix';
@@ -14,6 +14,7 @@ import { addDays, formatDate, parseLocalDate } from '@scraper/analyticsCsvClient
 import { RateLimitError } from '@scraper/rateLimit';
 import { getCooldownState, jitter } from '@scraper/pacing';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { planMissingMonthlyBaselines, runMonthlyAdditiveAudit } from '@services/monthlyAdditiveAudit';
 
 const router = Router();
 // All scrape routes require an authenticated user. Read-only views
@@ -140,6 +141,90 @@ router.get('/runs', requireAuth, (req: Request, res: Response) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('Get runs error', { message });
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
+ * POST /api/scrape/monthly-audit
+ * Read-only additive metric audit. Uses existing monthly snapshots as the
+ * baseline and recomputes the same month from weekly daily time series.
+ * Non-additive metrics (reach, active users, rates, ARPU/ARPPU, retention)
+ * are deliberately excluded.
+ */
+router.post('/monthly-audit', requireAuth, requireRole('operator'), (req: Request, res: Response) => {
+  try {
+    const cutoffDays = req.body?.cutoffDays == null ? 28 : Number(req.body.cutoffDays);
+    const maxIssues = req.body?.maxIssues == null ? 500 : Number(req.body.maxIssues);
+    const result = runMonthlyAdditiveAudit({ cutoffDays, maxIssues });
+    res.json({ ok: true, data: result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error('Monthly additive audit error', { message });
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
+ * POST /api/scrape/monthly-audit/fetch-missing
+ * Scrape a small batch of missing monthly baseline snapshots from Meta.
+ * This is intentionally batched because each unit is a real browser scrape.
+ */
+router.post('/monthly-audit/fetch-missing', requireAuth, requireRole('operator'), async (req: Request, res: Response) => {
+  try {
+    const workerStatus = getScrapingWorkerStatus();
+    if (workerStatus.running) {
+      res.status(409).json({ ok: false, error: `ScrapingWorker already running since ${workerStatus.startedAt}`, worker: workerStatus });
+      return;
+    }
+    const cd = getCooldownState();
+    if (cd.active) {
+      res.status(429).json({ ok: false, error: `Cooldown active: ${Math.round(cd.remainingMs / 60_000)}m remaining`, cooldown: cd });
+      return;
+    }
+
+    const cutoffDays = req.body?.cutoffDays == null ? 28 : Number(req.body.cutoffDays);
+    const maxUnits = req.body?.maxUnits == null ? 12 : Number(req.body.maxUnits);
+    const units = planMissingMonthlyBaselines({ cutoffDays, maxUnits });
+    if (!units.length) {
+      res.json({ ok: true, message: 'No missing monthly baselines to fetch', data: { units: [], batches: [] } });
+      return;
+    }
+
+    const batches: Array<{ panel: PanelName; attribution?: FunnelAttribution; count: number; result: any }> = [];
+    const groupKey = (u: typeof units[number]) => `${u.panel}|${u.attribution ?? ''}`;
+    const groups = new Map<string, typeof units>();
+    for (const unit of units) {
+      const key = groupKey(unit);
+      groups.set(key, [...(groups.get(key) ?? []), unit]);
+    }
+
+    for (const [key, group] of groups) {
+      const [panel, attribution] = key.split('|') as [PanelName, FunnelAttribution | ''];
+      const byProduct = new Map<string, ProductDateRange[]>();
+      for (const unit of group) {
+        byProduct.set(unit.productId, [
+          ...(byProduct.get(unit.productId) ?? []),
+          { startDate: unit.startDate, endDate: unit.endDate },
+        ]);
+      }
+      const result = await ScrapingWorker.run({
+        panels: [panel],
+        productDateRanges: [...byProduct.entries()].map(([productId, dateRanges]) => ({ productId, dateRanges })),
+        funnelAttributions: attribution ? [attribution as FunnelAttribution] : undefined,
+        forceRecollect: true,
+      });
+      batches.push({ panel, attribution: attribution || undefined, count: group.length, result });
+    }
+
+    res.json({ ok: true, data: { units, batches } });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error('Monthly audit fetch-missing error', { message });
+    if (err instanceof RateLimitError) {
+      res.status(429).json({ ok: false, error: message, cooldown: getCooldownState() });
+      return;
+    }
     res.status(500).json({ ok: false, error: message });
   }
 });
@@ -419,7 +504,7 @@ router.get('/scheduler/tasks', requireAuth, (_req: Request, res: Response) => {
   }
 });
 
-const GRANULARITIES: ReadonlyArray<Granularity> = ['weekly', 'monthly'];
+const GRANULARITIES: ReadonlyArray<Granularity> = ['weekly', 'monthly', 'daily_funnel', 'daily_funnel_last_touch'];
 const CADENCES: ReadonlyArray<Cadence> = ['daily', 'weekly', 'monthly'];
 
 function validateTaskInput(body: any, isCreate: boolean): { ok: true; data: any } | { ok: false; error: string } {
@@ -455,7 +540,11 @@ function validateTaskInput(body: any, isCreate: boolean): { ok: true; data: any 
   if (body.enabled !== undefined) out.enabled = body.enabled ? 1 : 0;
   if (body.label !== undefined) out.label = body.label === null ? null : String(body.label).slice(0, 200);
   // Cross-field requirements
+  const effectiveGranularity = out.granularity ?? body.granularity;
   const effectiveCadence = out.cadence ?? body.cadence;
+  if ((effectiveGranularity === 'daily_funnel' || effectiveGranularity === 'daily_funnel_last_touch') && effectiveCadence !== 'daily') {
+    return { ok: false, error: 'daily funnel tasks must use cadence=daily' };
+  }
   if (effectiveCadence === 'weekly' && out.day_of_week == null && (!isCreate || body.day_of_week === undefined)) {
     if (isCreate) return { ok: false, error: 'cadence=weekly requires day_of_week (0..6)' };
   }
@@ -507,13 +596,23 @@ router.put('/scheduler/tasks/:id', requireAuth, requireRole('operator'), (req: R
       res.status(404).json({ ok: false, error: `task #${id} not found` });
       return;
     }
+    const nextGranularity = v.data.granularity ?? existing.granularity;
+    const nextCadence = v.data.cadence ?? existing.cadence;
+    if ((nextGranularity === 'daily_funnel' || nextGranularity === 'daily_funnel_last_touch') && nextCadence !== 'daily') {
+      res.status(400).json({ ok: false, error: 'daily funnel tasks must use cadence=daily' });
+      return;
+    }
     if (
-      existing.granularity === 'weekly' &&
-      existing.cadence === 'weekly' &&
-      existing.day_of_week === 1 &&
+      ((existing.granularity === 'weekly' &&
+        existing.cadence === 'weekly' &&
+        existing.day_of_week === 1) ||
+       (existing.granularity === 'daily_funnel' &&
+        existing.cadence === 'daily') ||
+       (existing.granularity === 'daily_funnel_last_touch' &&
+        existing.cadence === 'daily')) &&
       v.data.enabled === 0
     ) {
-      res.status(400).json({ ok: false, error: 'default weekly product collection cannot be disabled' });
+      res.status(400).json({ ok: false, error: 'default scheduled collections cannot be disabled' });
       return;
     }
     const updated = SchedulerTaskModel.update(id, v.data);
@@ -565,7 +664,13 @@ router.post('/scheduler/tasks/:id/run', requireAuth, requireRole('operator'), (r
     return;
   }
 
-  const fn = task.granularity === 'monthly' ? runMonthlyCollection : runWeeklyCollection;
+  const fn = task.granularity === 'monthly'
+    ? runMonthlyCollection
+    : task.granularity === 'daily_funnel_last_touch'
+      ? runDailyFunnelLastTouchCollection
+      : task.granularity === 'daily_funnel'
+      ? runDailyFunnelCollection
+      : runWeeklyCollection;
   // Fire-and-forget — same as scheduled fires.
   fn()
     .then(result => SchedulerTaskModel.recordRun(id, result.status, result.detail))

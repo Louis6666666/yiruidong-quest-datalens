@@ -15,6 +15,68 @@
 
   const ROLES = ['viewer', 'operator', 'admin'];
 
+  function managementBody() {
+    return `
+      <div class="flex items-center justify-between p-4 border-b border-gray-800">
+        <div class="flex items-center gap-3">
+          <h2 class="text-lg font-semibold text-white">用户管理</h2>
+          <div class="flex rounded overflow-hidden text-xs">
+            <button data-tab="users" class="users-tab px-3 py-1 bg-blue-600 text-white">用户</button>
+            <button data-tab="events" class="users-tab px-3 py-1 bg-gray-800 text-gray-300 hover:bg-gray-700">最近活动</button>
+          </div>
+        </div>
+        <button id="users-close" class="text-gray-400 hover:text-white text-xl leading-none">×</button>
+      </div>
+      <div id="users-tab-pane" class="p-4 space-y-4">
+        <section>
+          <h3 class="text-sm font-semibold text-gray-300 mb-2">现有用户</h3>
+          <div id="users-list" class="overflow-x-auto"></div>
+        </section>
+        <section>
+          <h3 class="text-sm font-semibold text-gray-300 mb-2">添加新用户</h3>
+          <form id="users-create" class="grid grid-cols-2 md:grid-cols-5 gap-2 items-end text-xs">
+            <div>
+              <label class="text-gray-500 block mb-1">Email</label>
+              <input name="email" type="email" required class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
+            </div>
+            <div>
+              <label class="text-gray-500 block mb-1">Password (8+)</label>
+              <input name="password" type="password" required minlength="8" class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
+            </div>
+            <div>
+              <label class="text-gray-500 block mb-1">Role</label>
+              <select name="role" required class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
+                ${ROLES.map(r => `<option value="${r}">${r}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="text-gray-500 block mb-1">Display name</label>
+              <input name="display_name" type="text" class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
+            </div>
+            <div>
+              <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white rounded px-2 py-1 font-semibold">添加</button>
+            </div>
+          </form>
+          <div id="users-create-error" class="text-xs text-red-400 mt-2 hidden"></div>
+        </section>
+      </div>
+      <div id="events-tab-pane" class="p-4 hidden">
+        <h3 class="text-sm font-semibold text-gray-300 mb-2">最近 100 条活动</h3>
+        <div id="events-list" class="overflow-x-auto"></div>
+      </div>
+    `;
+  }
+
+  function wireShell(root, closeHandler) {
+    const close = root.querySelector('#users-close');
+    if (close) {
+      if (closeHandler) close.addEventListener('click', closeHandler);
+      else close.classList.add('hidden');
+    }
+    root.querySelector('#users-create')?.addEventListener('submit', handleCreate);
+    root.querySelectorAll('.users-tab').forEach(b => b.addEventListener('click', () => switchTab(b.getAttribute('data-tab'))));
+  }
+
   function modalShell() {
     let modal = document.getElementById('users-modal');
     if (modal) return modal;
@@ -23,60 +85,26 @@
     modal.className = 'fixed inset-0 z-40 flex items-start justify-center pt-16 bg-gray-950/80';
     modal.innerHTML = `
       <div class="bg-gray-900 border border-gray-800 rounded-2xl shadow-xl w-full max-w-4xl max-h-[85vh] overflow-y-auto">
-        <div class="flex items-center justify-between p-4 border-b border-gray-800">
-          <div class="flex items-center gap-3">
-            <h2 class="text-lg font-semibold text-white">用户管理</h2>
-            <div class="flex rounded overflow-hidden text-xs">
-              <button data-tab="users" class="users-tab px-3 py-1 bg-blue-600 text-white">用户</button>
-              <button data-tab="events" class="users-tab px-3 py-1 bg-gray-800 text-gray-300 hover:bg-gray-700">最近活动</button>
-            </div>
-          </div>
-          <button id="users-close" class="text-gray-400 hover:text-white text-xl leading-none">×</button>
-        </div>
-        <div id="users-tab-pane" class="p-4 space-y-4">
-          <section>
-            <h3 class="text-sm font-semibold text-gray-300 mb-2">现有用户</h3>
-            <div id="users-list" class="overflow-x-auto"></div>
-          </section>
-          <section>
-            <h3 class="text-sm font-semibold text-gray-300 mb-2">添加新用户</h3>
-            <form id="users-create" class="grid grid-cols-2 md:grid-cols-5 gap-2 items-end text-xs">
-              <div>
-                <label class="text-gray-500 block mb-1">Email</label>
-                <input name="email" type="email" required class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
-              </div>
-              <div>
-                <label class="text-gray-500 block mb-1">Password (8+)</label>
-                <input name="password" type="password" required minlength="8" class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
-              </div>
-              <div>
-                <label class="text-gray-500 block mb-1">Role</label>
-                <select name="role" required class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
-                  ${ROLES.map(r => `<option value="${r}">${r}</option>`).join('')}
-                </select>
-              </div>
-              <div>
-                <label class="text-gray-500 block mb-1">Display name</label>
-                <input name="display_name" type="text" class="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-100">
-              </div>
-              <div>
-                <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white rounded px-2 py-1 font-semibold">添加</button>
-              </div>
-            </form>
-            <div id="users-create-error" class="text-xs text-red-400 mt-2 hidden"></div>
-          </section>
-        </div>
-        <div id="events-tab-pane" class="p-4 hidden">
-          <h3 class="text-sm font-semibold text-gray-300 mb-2">最近 100 条活动</h3>
-          <div id="events-list" class="overflow-x-auto"></div>
-        </div>
+        ${managementBody()}
       </div>
     `;
     document.body.appendChild(modal);
-    modal.querySelector('#users-close').addEventListener('click', () => modal.classList.add('hidden'));
-    modal.querySelector('#users-create').addEventListener('submit', handleCreate);
-    modal.querySelectorAll('.users-tab').forEach(b => b.addEventListener('click', () => switchTab(b.getAttribute('data-tab'))));
+    wireShell(modal, () => modal.classList.add('hidden'));
     return modal;
+  }
+
+  function inlineShell() {
+    const host = document.getElementById('users-page-root');
+    if (!host) return null;
+    host.innerHTML = `
+      <div class="px-6 py-4">
+        <div class="bg-gray-900/40 border border-gray-800 rounded-lg overflow-hidden">
+          ${managementBody()}
+        </div>
+      </div>
+    `;
+    wireShell(host, null);
+    return host;
   }
 
   function switchTab(name) {
@@ -196,7 +224,7 @@
               <td class="py-1 pr-2 space-x-1">
                 <button data-action="reset-password" class="bg-gray-700 hover:bg-gray-600 rounded px-2 py-0.5">改密</button>
                 ${u.is_active
-                  ? `<button data-action="deactivate" class="bg-red-700 hover:bg-red-600 rounded px-2 py-0.5">停用</button>`
+                  ? `<button data-action="delete" class="bg-red-700 hover:bg-red-600 rounded px-2 py-0.5">删除</button>`
                   : `<button data-action="activate" class="bg-green-700 hover:bg-green-600 rounded px-2 py-0.5">启用</button>`}
               </td>
             </tr>
@@ -217,11 +245,29 @@
         patchUser(id, { role: e.target.value }));
       row.querySelector('button[data-action="reset-password"]')?.addEventListener('click', () =>
         promptReset(id));
-      row.querySelector('button[data-action="deactivate"]')?.addEventListener('click', () =>
-        patchUser(id, { is_active: false }));
+      row.querySelector('button[data-action="delete"]')?.addEventListener('click', () =>
+        deleteUser(id));
       row.querySelector('button[data-action="activate"]')?.addEventListener('click', () =>
         patchUser(id, { is_active: true }));
     });
+  }
+
+  async function deleteUser(id) {
+    if (!confirm('删除后该用户会立即退出，并且不能再登录。确定删除？')) return;
+    try {
+      const res = await fetch(`/api/users/${id}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        alert('删除失败: ' + (json.error || res.status));
+        return;
+      }
+      await renderUsersList();
+    } catch (err) {
+      alert('网络错误: ' + err.message);
+    }
   }
 
   async function patchUser(id, body) {
@@ -283,5 +329,10 @@
     renderUsersList();
   }
 
-  window.UsersPage = { open };
+  function renderInline() {
+    if (!inlineShell()) return;
+    switchTab('users');
+  }
+
+  window.UsersPage = { open, renderInline };
 })();

@@ -31,7 +31,7 @@ log "building production bundle"
 npm run build
 
 log "running migrations"
-npm run migrate
+TS_NODE_PROJECT=tsconfig.json npm run migrate
 
 log "starting production server"
 exec npm start

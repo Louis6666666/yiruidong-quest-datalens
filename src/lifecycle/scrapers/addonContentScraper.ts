@@ -12,6 +12,7 @@ import { downloadAddonContentCsvs, getAnalyticsDateRange } from '@scraper/analyt
 import { RateLimitError } from '@scraper/rateLimit';
 import { firstNumber, scrapeCapturedPanel } from './shared';
 import { mapAddonContentCsv } from './csvMappers';
+import { addonScalarsFromKpis } from '@workers/panels/kpiScalars';
 
 export const AddonContentScraper: PanelScraper = {
   name: 'addon_content',
@@ -22,6 +23,8 @@ export const AddonContentScraper: PanelScraper = {
     try {
       const range = getAnalyticsDateRange(options.dateRange);
       const result = await downloadAddonContentCsvs(page, product, options.dateRange);
+      const csvData = mapAddonContentCsv(result.downloads);
+      const kpiScalars = addonScalarsFromKpis(result.kpis);
       return {
         panel: 'addon_content',
         success: true,
@@ -29,7 +32,8 @@ export const AddonContentScraper: PanelScraper = {
           product_id: product.id,
           snapshot_date: range.snapshotDate,
           period_days: range.periodDays,
-          ...mapAddonContentCsv(result.downloads),
+          ...csvData,
+          ...kpiScalars,
           kpis: result.kpis,
         },
         downloads: result.downloads,

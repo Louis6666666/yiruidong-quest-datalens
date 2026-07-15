@@ -15,6 +15,7 @@
     pageSize: 10,
     startDate: '',
     endDate: '',
+    dateRangeMode: 'auto',
   };
 
   const platformButtons = [
@@ -42,6 +43,7 @@
     { key: 'likes', label: '点赞数' },
     { key: 'shares', label: '分享数' },
   ];
+  let socialPlatformScriptLoading = false;
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({
@@ -210,8 +212,10 @@
     state.loading = true;
     render();
     const youtubeParams = new URLSearchParams();
-    if (state.startDate) youtubeParams.set('startDate', state.startDate);
-    if (state.endDate) youtubeParams.set('endDate', state.endDate);
+    if (state.dateRangeMode === 'manual') {
+      if (state.startDate) youtubeParams.set('startDate', state.startDate);
+      if (state.endDate) youtubeParams.set('endDate', state.endDate);
+    }
     const youtubeVideosUrl = `${API}/youtube/videos${youtubeParams.toString() ? `?${youtubeParams.toString()}` : ''}`;
     try {
       const [videosBody, channelsBody, tiktokVideosBody, tiktokAccountsBody] = await Promise.all([
@@ -226,17 +230,13 @@
       const youtubeChannels = Array.isArray(channelsBody.data) ? channelsBody.data.map(normalizeChannel) : [];
       const tiktokChannels = Array.isArray(tiktokAccountsBody.data) ? tiktokAccountsBody.data.map(normalizeChannel) : [];
       state.channels = [...youtubeChannels, ...tiktokChannels];
-      if (!state.startDate && !state.endDate && state.posts.length) {
+      if (state.dateRangeMode === 'auto' && state.posts.length) {
         const dates = state.posts
           .map(post => post.published_at)
           .filter(Boolean)
           .sort();
         state.startDate = dates[0] || '';
         state.endDate = dates[dates.length - 1] || todayIso();
-        if (state.startDate || state.endDate) {
-          await loadPosts();
-          return;
-        }
       }
     } finally {
       state.loading = false;
@@ -313,14 +313,31 @@
       });
   }
 
+  function platformPagePosts() {
+    const start = state.startDate || '0000-00-00';
+    const end = state.endDate || '9999-99-99';
+    return state.posts
+      .filter(post => post.platform === 'tiktok')
+      .filter(post => state.account === 'all' || accountKey(post) === state.account)
+      .filter(post => !post.published_at || (post.published_at >= start && post.published_at <= end))
+      .sort((a, b) => {
+        if (state.sortKey === 'published_at') return String(b.published_at).localeCompare(String(a.published_at));
+        return num(b[state.sortKey]) - num(a[state.sortKey]);
+      });
+  }
+
+  function visiblePosts() {
+    return state.view === 'platform' ? platformPagePosts() : filteredPosts();
+  }
+
   function pagePosts() {
-    const rows = filteredPosts();
+    const rows = visiblePosts();
     const start = (state.page - 1) * state.pageSize;
     return rows.slice(start, start + state.pageSize);
   }
 
   function currentRangeInfo() {
-    const total = filteredPosts().length;
+    const total = visiblePosts().length;
     if (!total) return { total, start: 0, end: 0 };
     const start = (state.page - 1) * state.pageSize + 1;
     const end = Math.min(total, state.page * state.pageSize);
@@ -383,6 +400,7 @@
               <div class="ml-2 bg-[#444] rounded p-1 flex">
                 <button id="article-grid-view" class="w-9 h-8 rounded text-lg">▦</button>
                 <button id="article-table-view" class="w-9 h-8 rounded text-lg">☷</button>
+                <button id="article-platform-view" class="w-9 h-8 rounded text-lg" title="平台独立表格">▤</button>
               </div>
             </div>
           </div>
@@ -403,6 +421,7 @@
     });
     document.getElementById('article-start-date')?.addEventListener('change', e => {
       state.startDate = e.target.value;
+      state.dateRangeMode = 'manual';
       state.page = 1;
       loadPosts().catch(err => {
         console.error(err);
@@ -412,6 +431,7 @@
     });
     document.getElementById('article-end-date')?.addEventListener('change', e => {
       state.endDate = e.target.value;
+      state.dateRangeMode = 'manual';
       state.page = 1;
       loadPosts().catch(err => {
         console.error(err);
@@ -425,6 +445,11 @@
     });
     document.getElementById('article-table-view')?.addEventListener('click', () => {
       state.view = 'table';
+      render();
+    });
+    document.getElementById('article-platform-view')?.addEventListener('click', () => {
+      state.view = 'platform';
+      state.page = 1;
       render();
     });
     document.getElementById('article-refresh')?.addEventListener('click', refreshSelfCollectedData);
@@ -501,8 +526,10 @@
     }
     const grid = document.getElementById('article-grid-view');
     const table = document.getElementById('article-table-view');
+    const platform = document.getElementById('article-platform-view');
     if (grid) grid.className = `w-9 h-8 rounded text-lg ${state.view === 'grid' ? 'bg-[#555] text-blue-400' : 'text-gray-300'}`;
     if (table) table.className = `w-9 h-8 rounded text-lg ${state.view === 'table' ? 'bg-[#555] text-blue-400' : 'text-gray-300'}`;
+    if (platform) platform.className = `w-9 h-8 rounded text-lg ${state.view === 'platform' ? 'bg-[#555] text-blue-400' : 'text-gray-300'}`;
   }
 
   function renderSummary() {
@@ -677,6 +704,24 @@
     `;
   }
 
+  function renderPlatformPage() {
+    if (!window.SocialPlatformPages) {
+      if (!socialPlatformScriptLoading) {
+        socialPlatformScriptLoading = true;
+        const script = document.createElement('script');
+        script.src = './socialPlatformPages.js?v=20260715-tiktok-table';
+        script.onload = () => render();
+        script.onerror = () => {
+          socialPlatformScriptLoading = false;
+          render();
+        };
+        document.head.appendChild(script);
+      }
+      return `<div class="rounded-lg border border-[#3f3f3f] bg-[#282828] py-16 text-center text-gray-400">正在加载平台表格组件...</div>`;
+    }
+    return window.SocialPlatformPages.render({ rows: pagePosts(), activePlatform: 'tiktok' });
+  }
+
   function emptyState() {
     return `<div class="rounded-lg border border-[#3f3f3f] bg-[#282828] py-16 text-center text-gray-400">没有匹配的自抓帖文数据。</div>`;
   }
@@ -684,7 +729,7 @@
   function renderPagination() {
     const host = document.getElementById('article-pagination');
     if (!host) return;
-    const total = filteredPosts().length;
+    const total = visiblePosts().length;
     const pages = Math.max(1, Math.ceil(total / state.pageSize));
     state.page = Math.min(state.page, pages);
     const firstPage = Math.max(1, Math.min(state.page - 2, pages - 4));
@@ -732,10 +777,17 @@
     if (status) {
       status.textContent = state.loading
         ? '正在读取本平台自抓数据...'
-        : `数据源：本平台自抓接口 · ${fmt(filteredPosts().length)} 条匹配内容 · 当前 ${rankRangeLabel()}`;
+        : `数据源：本平台自抓接口 · ${fmt(visiblePosts().length)} 条匹配内容 · 当前 ${rankRangeLabel()}`;
     }
     renderSummary();
-    if (content) content.innerHTML = state.view === 'grid' ? renderGrid() : renderTable();
+    if (content) {
+      content.innerHTML = state.view === 'grid'
+        ? renderGrid()
+        : state.view === 'table'
+          ? renderTable()
+          : renderPlatformPage();
+      if (state.view === 'platform' && window.SocialPlatformPages) window.SocialPlatformPages.bind(content);
+    }
     renderPagination();
   }
 
